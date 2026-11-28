@@ -43,8 +43,24 @@ let splashWindow  = null;
 let tray          = null;
 let serverProcess = null;
 let isQuitting    = false;
-let isStartupHidden = process.argv.includes('--hidden');
 let closeToTray   = true; // default: closing window minimizes to tray
+
+// Robust startup-hidden detection: checks argv flags and macOS login item
+function detectStartupHidden(argv) {
+    const args = argv || process.argv;
+    // Check common startup flags
+    if (args.includes('--hidden') || args.includes('--startup') || args.includes('--open-at-login')) {
+        return true;
+    }
+    // macOS: Electron's built-in detection
+    if (process.platform === 'darwin' && typeof app.getLoginItemSettings === 'function') {
+        const s = app.getLoginItemSettings();
+        if (s.wasOpenedAtLogin || s.wasOpenedAsHidden) return true;
+    }
+    return false;
+}
+
+let isStartupHidden = detectStartupHidden();
 
 let currentSongsDir = null;
 
@@ -97,6 +113,173 @@ function saveCloseToTraySetting(val) {
         fs_.writeFileSync(file, JSON.stringify(config, null, 2));
     } catch (e) {
         console.warn('[Baladio] Failed to save closeToTray setting:', e.message);
+    }
+}
+
+// == Desktop Floating Widget State & Helpers =================
+let widgetWindow = null;
+let widgetSettings = {
+    enabled: true,
+    trigger: 'both', // 'tray' | 'minimize' | 'both'
+    kind: 'card',    // 'pill' | 'card' | 'mini'
+    theme: 'standard', // 'standard' | 'detect' | 'system' | 'dark' | 'light'
+    priority: 'top', // 'top' (always on top of other windows) | 'normal' (standard priority)
+    x: null,
+    y: null
+};
+
+let lastPlaybackState = {
+    hasSong: false,
+    songId: null,
+    title: 'No song playing',
+    artist: 'Baladio',
+    duration: 0,
+    currentTime: 0,
+    isPlaying: false,
+    loopMode: 0,
+    coverUrl: '',
+    primaryColor: '192, 132, 252',
+    secondaryColor: '30, 20, 50'
+};
+
+// Right-click drag state for the floating widget
+let widgetDragState = null; // { startScreenX, startScreenY, startWinX, startWinY }
+
+function loadWidgetSettings() {
+    try {
+        const file = path.join(app.getPath('userData'), 'server-config.json');
+        if (fs_.existsSync(file)) {
+            const data = JSON.parse(fs_.readFileSync(file, 'utf8'));
+            if (data.widgetSettings && typeof data.widgetSettings === 'object') {
+                return { ...widgetSettings, ...data.widgetSettings };
+            }
+        }
+    } catch {}
+    return { ...widgetSettings };
+}
+
+function saveWidgetSettings(val) {
+    try {
+        const file = path.join(app.getPath('userData'), 'server-config.json');
+        let config = {};
+        if (fs_.existsSync(file)) {
+            try { config = JSON.parse(fs_.readFileSync(file, 'utf8')); } catch {}
+        }
+        config.widgetSettings = val;
+        fs_.writeFileSync(file, JSON.stringify(config, null, 2));
+    } catch (e) {
+        console.warn('[Baladio] Failed to save widgetSettings:', e.message);
+    }
+}
+
+function getWidgetBoundsForKind(kind) {
+    switch (kind) {
+        case 'pill':
+            return { width: 330, height: 84 };
+        case 'mini':
+            return { width: 340, height: 164 };
+        case 'card':
+        default:
+            return { width: 250, height: 330 };
+    }
+}
+
+function applyWidgetBounds(win, width, height, x, y) {
+    if (!win || win.isDestroyed()) return;
+    // Windows Electron ignores/clamps setSize() when resizable is false;
+    // temporarily unlock min/max & resizable so shrinking from card -> mini/pill works.
+    try {
+        win.setResizable(true);
+        win.setMinimumSize(1, 1);
+        win.setMaximumSize(4000, 4000);
+        if (typeof x === 'number' && typeof y === 'number') {
+            win.setBounds({ x: Math.round(x), y: Math.round(y), width, height }, false);
+        } else {
+            win.setSize(width, height, false);
+        }
+        win.setMinimumSize(width, height);
+        win.setMaximumSize(width, height);
+        win.setResizable(false);
+    } catch (e) {
+        console.warn('[Baladio] applyWidgetBounds error:', e.message);
+    }
+}
+
+function showWidget() {
+    if (!widgetSettings.enabled) return;
+    try {
+        const bounds = getWidgetBoundsForKind(widgetSettings.kind);
+
+        if (!widgetWindow || widgetWindow.isDestroyed()) {
+            const { screen } = require('electron');
+            const primaryDisplay = screen.getPrimaryDisplay();
+            const workArea = primaryDisplay.workArea; // { x, y, width, height } — excludes taskbar/dock/panel
+
+            // Clamp saved position to the work area so widget never spawns off-screen or under taskbar
+            let defaultX, defaultY;
+            if (typeof widgetSettings.x === 'number' && typeof widgetSettings.y === 'number') {
+                defaultX = Math.max(workArea.x, Math.min(widgetSettings.x, workArea.x + workArea.width - bounds.width));
+                defaultY = Math.max(workArea.y, Math.min(widgetSettings.y, workArea.y + workArea.height - bounds.height));
+            } else {
+                defaultX = workArea.x + workArea.width - bounds.width - 24;
+                defaultY = workArea.y + workArea.height - bounds.height - 24;
+            }
+
+            widgetWindow = new BrowserWindow({
+                width: bounds.width,
+                height: bounds.height,
+                x: defaultX,
+                y: defaultY,
+                frame: false,
+                transparent: true,
+                hasShadow: false,
+                roundedCorners: false,
+                thickFrame: false,
+                alwaysOnTop: widgetSettings.priority !== 'normal',
+                skipTaskbar: true,
+                resizable: false,
+                movable: false,
+                show: false,
+                backgroundColor: '#00000000',
+                webPreferences: {
+                    preload: path.join(__dirname, 'electron-preload.js'),
+                    contextIsolation: true,
+                    nodeIntegration: false,
+                    spellcheck: false
+                }
+            });
+
+            widgetWindow.loadURL(SERVER_URL + '/widgets/widget.html');
+
+            widgetWindow.once('ready-to-show', () => {
+                if (widgetWindow && !widgetWindow.isDestroyed()) {
+                    widgetWindow.webContents.send('widget:config', widgetSettings);
+                    widgetWindow.setAlwaysOnTop(widgetSettings.priority !== 'normal');
+                widgetWindow.webContents.send('widget:state', lastPlaybackState);
+                    widgetWindow.showInactive();
+                }
+            });
+
+            widgetWindow.on('closed', () => {
+                widgetWindow = null;
+            });
+        } else {
+            applyWidgetBounds(widgetWindow, bounds.width, bounds.height);
+            widgetWindow.setAlwaysOnTop(widgetSettings.priority !== 'normal');
+            widgetWindow.webContents.send('widget:config', widgetSettings);
+            widgetWindow.webContents.send('widget:state', lastPlaybackState);
+            if (!widgetWindow.isVisible()) {
+                widgetWindow.showInactive();
+            }
+        }
+    } catch (e) {
+        console.warn('[Baladio] Failed to show desktop widget:', e.message);
+    }
+}
+
+function hideWidget() {
+    if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()) {
+        widgetWindow.hide();
     }
 }
 
@@ -189,7 +372,12 @@ if (!gotTheLock) {
     app.quit();
 } else {
     app.on('second-instance', (_event, argv) => {
-        showMainWindow();
+        // If the second instance was launched with --hidden (e.g. Windows startup race condition),
+        // don't pop up the window — just stay in the tray
+        const secondInstanceHidden = argv && (argv.includes('--hidden') || argv.includes('--startup') || argv.includes('--open-at-login'));
+        if (!secondInstanceHidden) {
+            showMainWindow();
+        }
         if (argv && argv.includes('--open-songs')) {
             const songsDir = getSongsDir();
             if (!fs_.existsSync(songsDir)) fs_.mkdirSync(songsDir, { recursive: true });
@@ -730,7 +918,27 @@ function safeOpenExternal(u) {
     } catch {}
 }
 
+function minimizeToTray() {
+    if (!mainWindow) return;
+    saveWindowState(mainWindow);
+    mainWindow.hide();
+    if (process.platform === 'darwin' && app.dock) app.dock.hide();
+    if (widgetSettings.enabled && (widgetSettings.trigger === 'tray' || widgetSettings.trigger === 'both')) {
+        showWidget();
+    }
+}
+
+function sendWindowState(maximized) {
+    try {
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+            const isMax = typeof maximized === 'boolean' ? maximized : (mainWindow.isMaximized ? mainWindow.isMaximized() : false);
+            mainWindow.webContents.send('window:state-changed', { maximized: isMax });
+        }
+    } catch {}
+}
+
 function showMainWindow() {
+    hideWidget();
     if (!mainWindow || mainWindow.isDestroyed()) {
         isStartupHidden = false;
         createWindow();
@@ -745,10 +953,12 @@ function showMainWindow() {
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
     if (process.platform === 'darwin' && app.dock) app.dock.show();
+    sendWindowState(mainWindow.isMaximized());
 }
 
 function createWindow() {
     const saved = loadWindowState();
+    const isMac = process.platform === 'darwin';
     const opts = {
         width:     saved.width  || 1400,
         height:    saved.height || 900,
@@ -759,7 +969,6 @@ function createWindow() {
         icon:      fs_.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : undefined,
         title:     'Baladio',
         backgroundColor: '#0d0f1a',
-        frame:     false,
         hasShadow: true,
         show:      false,
         webPreferences: {
@@ -769,6 +978,13 @@ function createWindow() {
             preload:          path.join(__dirname, 'electron-preload.js'),
         },
     };
+
+    if (isMac) {
+        opts.titleBarStyle = 'hidden';
+        opts.trafficLightPosition = { x: 12, y: 7 };
+    } else {
+        opts.frame = false;
+    }
 
     mainWindow = new BrowserWindow(opts);
     if (saved.maximized && !isStartupHidden) mainWindow.maximize();
@@ -832,9 +1048,43 @@ function createWindow() {
         }
     });
 
-    mainWindow.on('resize',   () => saveWindowState(mainWindow));
-    mainWindow.on('move',     () => saveWindowState(mainWindow));
-    mainWindow.on('maximize', () => saveWindowState(mainWindow));
+    mainWindow.on('resize',     () => saveWindowState(mainWindow));
+    mainWindow.on('move',       () => saveWindowState(mainWindow));
+    mainWindow.on('maximize',   () => {
+        saveWindowState(mainWindow);
+        sendWindowState(true);
+    });
+    mainWindow.on('unmaximize', () => {
+        saveWindowState(mainWindow);
+        sendWindowState(false);
+    });
+    mainWindow.on('enter-full-screen', () => {
+        saveWindowState(mainWindow);
+        sendWindowState(true);
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+            mainWindow.webContents.send('window:fullscreen-changed', true);
+        }
+    });
+    mainWindow.on('leave-full-screen', () => {
+        saveWindowState(mainWindow);
+        sendWindowState(mainWindow.isMaximized ? mainWindow.isMaximized() : false);
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+            mainWindow.webContents.send('window:fullscreen-changed', false);
+        }
+    });
+    mainWindow.on('minimize',   () => {
+        saveWindowState(mainWindow);
+        if (widgetSettings.enabled && (widgetSettings.trigger === 'minimize' || widgetSettings.trigger === 'both')) {
+            showWidget();
+        }
+    });
+    mainWindow.on('restore',    () => {
+        hideWidget();
+        if (mainWindow) sendWindowState(mainWindow.isMaximized());
+    });
+    mainWindow.on('show',       () => {
+        hideWidget();
+    });
 
     buildAppMenu();
 }
@@ -1219,7 +1469,8 @@ function registerIpc() {
         if (!mainWindow) return;
         mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
     });
-    ipcMain.on('window:hide',  () => mainWindow && mainWindow.hide());
+    ipcMain.on('window:minimize-to-tray', () => minimizeToTray());
+    ipcMain.on('window:hide',  () => minimizeToTray());
     ipcMain.on('window:close', () => mainWindow && mainWindow.close());
     ipcMain.on('window:quit',  () => {
         isQuitting = true;
@@ -1580,7 +1831,7 @@ function registerIpc() {
                     // 4. Verify whether baladio is running; if not yet started, launch targetExe
                     const safeUpdateFile = updateFile.replace(/"/g, '`"');
                     const safeTargetExe = targetExe.replace(/"/g, '`"');
-                    const psCmd = `Wait-Process -Id ${currentPid} -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600; Start-Process -FilePath "${safeUpdateFile}" -ArgumentList "/S", "--force-run" -Wait; Start-Sleep -Milliseconds 800; $p = Get-Process -Name "baladio" -ErrorAction SilentlyContinue; if (-not $p) { Start-Process -FilePath "${safeTargetExe}"; }`;
+                    const psCmd = `Wait-Process -Id ${currentPid} -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600; Start-Process -FilePath "${safeUpdateFile}" -ArgumentList "/S", "--updated", "--keep-shortcuts", "--force-run" -Wait; Start-Sleep -Milliseconds 800; $p = Get-Process -Name "baladio" -ErrorAction SilentlyContinue; if (-not $p) { Start-Process -FilePath "${safeTargetExe}"; }`;
 
                     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psCmd], {
                         detached: true,
@@ -1665,15 +1916,52 @@ function registerIpc() {
 
     // Launch on OS startup (cross-platform via Electron login items)
     ipcMain.handle('app:get-login-item', () => {
+        // On Windows, also check the registry directly since Electron's API can be unreliable
+        if (process.platform === 'win32') {
+            try {
+                const { execSync } = require('child_process');
+                const regOutput = execSync(
+                    'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v Baladio 2>nul',
+                    { encoding: 'utf8', timeout: 3000, windowsHide: true }
+                );
+                return { openAtLogin: !!(regOutput && regOutput.includes('Baladio')) };
+            } catch {
+                return { openAtLogin: false };
+            }
+        }
         const settings = app.getLoginItemSettings();
         return { openAtLogin: settings.openAtLogin };
     });
     ipcMain.handle('app:set-login-item', (_e, { openAtLogin }) => {
+        const enabled = !!openAtLogin;
+        // Use Electron's built-in API
         app.setLoginItemSettings({
-            openAtLogin: !!openAtLogin,
+            openAtLogin: enabled,
+            path: process.execPath,
             args: ['--hidden']
         });
-        return { openAtLogin: !!openAtLogin };
+        // On Windows, also directly write/remove the registry key as a guaranteed fallback
+        // This ensures --hidden is ALWAYS part of the startup command
+        if (process.platform === 'win32') {
+            try {
+                const { execSync } = require('child_process');
+                if (enabled) {
+                    const exePath = process.execPath.replace(/\\/g, '\\');
+                    execSync(
+                        `reg add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v Baladio /t REG_SZ /d "\"${exePath}\" --hidden" /f`,
+                        { encoding: 'utf8', timeout: 5000, windowsHide: true }
+                    );
+                } else {
+                    execSync(
+                        'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v Baladio /f',
+                        { encoding: 'utf8', timeout: 5000, windowsHide: true }
+                    );
+                }
+            } catch (e) {
+                console.warn('[Baladio] Registry fallback for login item failed:', e.message);
+            }
+        }
+        return { openAtLogin: enabled };
     });
 
     // Close-to-tray preference
@@ -1683,13 +1971,115 @@ function registerIpc() {
         saveCloseToTraySetting(closeToTray);
         return { closeToTray };
     });
+
+    // Desktop Floating Widget
+    ipcMain.handle('app:get-widget-settings', () => ({ ...widgetSettings }));
+    ipcMain.handle('app:set-widget-settings', (_e, cfg) => {
+        if (cfg && typeof cfg === 'object') {
+            const oldKind = widgetSettings.kind;
+            widgetSettings = { ...widgetSettings, ...cfg };
+            saveWidgetSettings(widgetSettings);
+
+            if (widgetWindow && !widgetWindow.isDestroyed()) {
+                if (oldKind !== widgetSettings.kind) {
+                    const b = getWidgetBoundsForKind(widgetSettings.kind);
+                    const { screen } = require('electron');
+                    const [cx, cy] = widgetWindow.getPosition();
+                    const display = screen.getDisplayNearestPoint({ x: cx, y: cy });
+                    const wa = display.workArea;
+                    const clampedX = Math.max(wa.x, Math.min(cx, wa.x + wa.width - b.width));
+                    const clampedY = Math.max(wa.y, Math.min(cy, wa.y + wa.height - b.height));
+                    applyWidgetBounds(widgetWindow, b.width, b.height, clampedX, clampedY);
+                    widgetSettings.x = clampedX;
+                    widgetSettings.y = clampedY;
+                    saveWidgetSettings(widgetSettings);
+                }
+                widgetWindow.webContents.send('widget:config', widgetSettings);
+                widgetWindow.setAlwaysOnTop(widgetSettings.priority !== 'normal');
+                widgetWindow.webContents.send('widget:state', lastPlaybackState);
+            }
+        }
+        return { ...widgetSettings };
+    });
+
+    ipcMain.on('player:state-update', (_e, state) => {
+        if (state && typeof state === 'object') {
+            lastPlaybackState = { ...lastPlaybackState, ...state };
+            if (widgetWindow && !widgetWindow.isDestroyed()) {
+                widgetWindow.setAlwaysOnTop(widgetSettings.priority !== 'normal');
+                widgetWindow.webContents.send('widget:state', lastPlaybackState);
+            }
+        }
+    });
+
+    ipcMain.on('widget:action', (_e, action, arg) => {
+        if (action === 'restore-main') {
+            showMainWindow();
+            return;
+        }
+        if (action === 'close') {
+            hideWidget();
+            return;
+        }
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('player:command', action, arg);
+        }
+    });
+
+    // ========================================================
+    // RIGHT-CLICK DRAG: Reposition widget with work-area clamping
+    // Cross-platform: uses display.workArea which excludes
+    // Windows taskbar, macOS Dock/menu bar, Linux panels.
+    // ========================================================
+    ipcMain.on('widget:drag-start', (_e, data) => {
+        if (!widgetWindow || widgetWindow.isDestroyed()) return;
+        const [winX, winY] = widgetWindow.getPosition();
+        widgetDragState = {
+            startScreenX: data.screenX,
+            startScreenY: data.screenY,
+            startWinX: winX,
+            startWinY: winY
+        };
+    });
+
+    ipcMain.on('widget:drag-move', (_e, data) => {
+        if (!widgetDragState) return;
+        if (!widgetWindow || widgetWindow.isDestroyed()) { widgetDragState = null; return; }
+
+        const deltaX = data.screenX - widgetDragState.startScreenX;
+        const deltaY = data.screenY - widgetDragState.startScreenY;
+        let newX = widgetDragState.startWinX + deltaX;
+        let newY = widgetDragState.startWinY + deltaY;
+
+        // Clamp to the work area of the display nearest to the cursor
+        const { screen } = require('electron');
+        const display = screen.getDisplayNearestPoint({ x: data.screenX, y: data.screenY });
+        const wa = display.workArea;
+        const [wW, wH] = widgetWindow.getSize();
+
+        newX = Math.max(wa.x, Math.min(newX, wa.x + wa.width - wW));
+        newY = Math.max(wa.y, Math.min(newY, wa.y + wa.height - wH));
+
+        widgetWindow.setPosition(newX, newY, false);
+    });
+
+    ipcMain.on('widget:drag-end', () => {
+        widgetDragState = null;
+        if (!widgetWindow || widgetWindow.isDestroyed()) return;
+        const [x, y] = widgetWindow.getPosition();
+        widgetSettings.x = x;
+        widgetSettings.y = y;
+        saveWidgetSettings(widgetSettings);
+    });
 }
 
 app.whenReady().then(async () => {
     cleanUpdatesDir();
     closeToTray = loadCloseToTraySetting();
-    if (!isStartupHidden && typeof app.getLoginItemSettings === 'function') {
-        isStartupHidden = app.getLoginItemSettings().wasOpenedAtLogin;
+    widgetSettings = loadWidgetSettings();
+    // Re-check startup hidden state now that app is fully ready (deferred detection)
+    if (!isStartupHidden) {
+        isStartupHidden = detectStartupHidden();
     }
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
         cb(['media', 'mediaKeySystem', 'pointerLock', 'notifications'].includes(permission));

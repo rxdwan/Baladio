@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Baladio Widget</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body id="widget-body">
+    <div id="widget-root" class="widget-root">
+        <div class="widget-container" id="widget-container">
+            
+            <!-- LAYOUT 1: PILL (Capsule silhouette with cover, title, artist, controls, bottom wavy seek bar) -->
+            <div id="layout-pill" class="layout-section pill-content" style="display: none;">
+                <div class="pill-top">
+                    <!-- Dot-grid drag handle -->
+                    <div class="drag-handle drag-handle-pill" id="pill-drag-handle" title="Right-click and drag to move">
+                        <svg class="drag-grid-svg" width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
+                            <circle cx="2" cy="2" r="1.2"/>
+                            <circle cx="6" cy="2" r="1.2"/>
+                            <circle cx="2" cy="7" r="1.2"/>
+                            <circle cx="6" cy="7" r="1.2"/>
+                            <circle cx="2" cy="12" r="1.2"/>
+                            <circle cx="6" cy="12" r="1.2"/>
+                        </svg>
+                    </div>
+                    <div class="pill-cover-wrap" id="pill-cover-wrap">
+                        <img id="pill-cover-img" class="pill-cover-img" src="" alt="Cover" draggable="false" style="display: none;">
+                        <div id="pill-cover-placeholder" class="pill-cover-placeholder">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                        </div>
+                    </div>
+                    <div class="pill-info">
+                        <div class="pill-title" id="pill-title">No song playing</div>
+                        <div class="pill-artist" id="pill-artist">Baladio</div>
+                    </div>
+                    <div class="pill-controls no-drag">
+                        <button id="pill-btn-prev" class="widget-btn" title="Previous">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+                        </button>
+                        <button id="pill-btn-play" class="widget-btn widget-btn-play" title="Play / Pause">
+                            <svg class="icon-play" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                            <svg class="icon-pause" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="display:none;"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+                        </button>
+                        <button id="pill-btn-next" class="widget-btn" title="Next">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                        </button>
+                    </div>
+                </div>
+                <div class="pill-seek-wrap no-drag">
+                    <div class="wavy-seek-container" id="pill-seek-container">
+                        <svg class="wavy-svg" id="pill-seek-svg" preserveAspectRatio="none">
+                            <path class="wavy-track-unplayed" id="pill-track-unplayed" d="M 0 6 L 300 6"></path>
+                            <path class="wavy-track-played" id="pill-track-played" d="M 0 6"></path>
+                            <circle class="wavy-knob" id="pill-knob" cx="0" cy="6" r="4"></circle>
+                        </svg>
+                    </div>
+                </div>
+            </div>
+
+            <!-- LAYOUT 2: CARD (Vertical album card with hero cover, title, artist, wavy seek bar, controls) -->
+            <div id="layout-card" class="layout-section card-content" style="display: none;">
+                <!-- Dot-grid drag handle at top of card -->
+                <div class="drag-handle drag-handle-card" id="card-drag-handle" title="Right-click and drag to move">
+                    <svg class="drag-grid-svg" width="16" height="8" viewBox="0 0 16 8" fill="currentColor">
+                        <circle cx="2" cy="2" r="1.2"/>
+                        <circle cx="6" cy="2" r="1.2"/>
+                        <circle cx="10" cy="2" r="1.2"/>
+                        <circle cx="14" cy="2" r="1.2"/>
+                        <circle cx="2" cy="6" r="1.2"/>
+                        <circle cx="6" cy="6" r="1.2"/>
+                        <circle cx="10" cy="6" r="1.2"/>
+                        <circle cx="14" cy="6" r="1.2"/>
+                    </svg>
+                </div>
+                <div class="card-cover-wrap" id="card-cover-wrap">
+                    <img id="card-cover-img" class="card-cover-img" src="" alt="Cover" draggable="false" style="display: none;">
+                    <div id="card-cover-placeholder" class="card-cover-placeholder">
+                        <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    </div>
+                </div>
+                <div class="card-meta">
+                    <div class="card-title" id="card-title">No song playing</div>
+                    <div class="card-artist" id="card-artist">Baladio</div>
+                </div>
+                <div class="card-seek-wrap no-drag">
+                    <div class="wavy-seek-container" id="card-seek-container">
+                        <svg class="wavy-svg" id="card-seek-svg" preserveAspectRatio="none">
+                            <path class="wavy-track-unplayed" id="card-track-unplayed" d="M 0 7 L 230 7"></path>
+                            <path class="wavy-track-played" id="card-track-played" d="M 0 7"></path>
+                            <circle class="wavy-knob" id="card-knob" cx="0" cy="7" r="4.5"></circle>
+                        </svg>
+                    </div>
+                </div>
+                <div class="card-controls no-drag">
+                    <button id="card-btn-prev" class="widget-btn" title="Previous">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+                    </button>
+                    <button id="card-btn-play" class="widget-btn widget-btn-play" title="Play / Pause">
+                        <svg class="icon-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                        <svg class="icon-pause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="display:none;"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+                    </button>
+                    <button id="card-btn-next" class="widget-btn" title="Next">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- LAYOUT 3: MINI-PLAYER (Cover, title, artist, duration, full controls, wavy seek bar) -->
+            <div id="layout-mini" class="layout-section mini-content" style="display: none;">
+                <div class="mini-top">
+                    <!-- Dot-grid drag handle -->
+                    <div class="drag-handle drag-handle-mini" id="mini-drag-handle" title="Right-click and drag to move">
+                        <svg class="drag-grid-svg" width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
+                            <circle cx="2" cy="2" r="1.2"/>
+                            <circle cx="6" cy="2" r="1.2"/>
+                            <circle cx="2" cy="7" r="1.2"/>
+                            <circle cx="6" cy="7" r="1.2"/>
+                            <circle cx="2" cy="12" r="1.2"/>
+                            <circle cx="6" cy="12" r="1.2"/>
+                        </svg>
+                    </div>
+                    <div class="mini-cover-wrap" id="mini-cover-wrap">
+                        <img id="mini-cover-img" class="mini-cover-img" src="" alt="Cover" draggable="false" style="display: none;">
+                        <div id="mini-cover-placeholder" class="card-cover-placeholder">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                        </div>
+                    </div>
+                    <div class="mini-info">
+                        <div class="mini-title" id="mini-title">No song playing</div>
+                        <div class="mini-artist" id="mini-artist">Baladio</div>
+                        <div class="mini-time" id="mini-time">0:00 / 0:00</div>
+                    </div>
+                </div>
+                <div class="mini-controls no-drag">
+                    <button id="mini-btn-random" class="widget-btn" title="Random Song">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+                    </button>
+                    <button id="mini-btn-prev" class="widget-btn" title="Previous">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+                    </button>
+                    <button id="mini-btn-play" class="widget-btn widget-btn-play" title="Play / Pause">
+                        <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                        <svg class="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:none;"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+                    </button>
+                    <button id="mini-btn-next" class="widget-btn" title="Next">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                    </button>
+                    <button id="mini-btn-loop" class="widget-btn" title="Loop">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                    </button>
+                </div>
+                <div class="mini-seek-wrap no-drag">
+                    <div class="wavy-seek-container" id="mini-seek-container">
+                        <svg class="wavy-svg" id="mini-seek-svg" preserveAspectRatio="none">
+                            <path class="wavy-track-unplayed" id="mini-track-unplayed" d="M 0 8 L 300 8"></path>
+                            <path class="wavy-track-played" id="mini-track-played" d="M 0 8"></path>
+                            <circle class="wavy-knob" id="mini-knob" cx="0" cy="8" r="4.5"></circle>
+                        </svg>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>

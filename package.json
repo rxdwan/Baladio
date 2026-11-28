@@ -1,8 +1,8 @@
 {
   "name": "Baladio",
-  "version": "3.1.0",
+  "version": "4.0.0",
   "description": "Baladio",
-  "license": "GPL-3.0",
+  "license": "MIT",
   "author": {
     "name": "rxdwan",
     "email": "rxdwan@users.noreply.github.com"
@@ -59,6 +59,7 @@
       "splash-preload.js",
       "server.js",
       "LICENSE",
+      "THIRD_PARTY_LICENSES.md",
       "CHANGELOG.md",
       "public/**/*",
       "package.json",
@@ -112,7 +113,9 @@
       "shortcutName": "Baladio",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "artifactName": "Baladio-win-${version}.${ext}"
+      "artifactName": "Baladio-win-${version}.${ext}",
+      "differentialPackage": false,
+      "include": "build/installer.nsh"
     },
     "fileAssociations": [
       {

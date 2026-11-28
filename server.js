@@ -4,6 +4,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 const cors = require('cors');
 const multer = require('multer');
 const mm = require('music-metadata');
@@ -11,22 +12,67 @@ const NodeID3 = require('node-id3');
 const ffmpeg = require('fluent-ffmpeg');
 const ffmpegStatic = require('ffmpeg-static');
 
-// Resolve ffmpeg binary path safely:
-let ffmpegPath = ffmpegStatic;
-if (ffmpegPath && typeof ffmpegPath === 'string' && ffmpegPath.includes('app.asar')) {
-    const unpackedPath = ffmpegPath.replace('app.asar', 'app.asar.unpacked');
-    if (fs.existsSync(unpackedPath)) {
-        ffmpegPath = unpackedPath;
+// Termux / Android environment detection:
+const isTermux = process.platform === 'android' ||
+    Boolean(process.env.TERMUX_VERSION) ||
+    Boolean(process.env.PREFIX && process.env.PREFIX.includes('com.termux')) ||
+    (typeof fs.existsSync === 'function' && fs.existsSync('/data/data/com.termux'));
+
+// Resolve ffmpeg binary path safely across Desktop and Termux (Android):
+function findUsableFfmpeg() {
+    // In Termux / Android, prefer system ffmpeg (pkg install ffmpeg)
+    // because bundled ffmpeg-static binaries are compiled for glibc Linux, not Android Bionic libc.
+    if (isTermux) {
+        const termuxCandidates = [
+            process.env.PREFIX ? path.join(process.env.PREFIX, 'bin', 'ffmpeg') : '',
+            '/data/data/com.termux/files/usr/bin/ffmpeg',
+            'ffmpeg'
+        ].filter(Boolean);
+
+        for (const candidate of termuxCandidates) {
+            try {
+                require('child_process').execSync(`"${candidate}" -version`, { stdio: 'ignore', timeout: 3000 });
+                return candidate;
+            } catch {}
+        }
     }
+
+    // Try ffmpeg-static (used in Electron & desktop standalone)
+    let staticPath = ffmpegStatic;
+    if (staticPath && typeof staticPath === 'string' && staticPath.includes('app.asar')) {
+        const unpackedPath = staticPath.replace('app.asar', 'app.asar.unpacked');
+        if (fs.existsSync(unpackedPath)) staticPath = unpackedPath;
+    }
+    if (staticPath && fs.existsSync(staticPath)) {
+        if (process.platform !== 'win32') {
+            try { fs.chmodSync(staticPath, 0o755); } catch {}
+        }
+        try {
+            require('child_process').execSync(`"${staticPath}" -version`, { stdio: 'ignore', timeout: 3000 });
+            return staticPath;
+        } catch {}
+    }
+
+    // Fallback: check system PATH (Linux / macOS / Windows / BSD)
+    try {
+        const check = process.platform === 'win32' ? 'where' : 'which';
+        require('child_process').execSync(`${check} ffmpeg`, { stdio: 'ignore', timeout: 3000 });
+        return 'ffmpeg';
+    } catch {}
+
+    return null;
 }
-if (ffmpegPath && fs.existsSync(ffmpegPath)) {
-    if (process.platform !== 'win32') {
-        try { fs.chmodSync(ffmpegPath, 0o755); } catch {}
+
+const usableFfmpeg = findUsableFfmpeg();
+if (usableFfmpeg) {
+    ffmpeg.setFfmpegPath(usableFfmpeg);
+    if (path.isAbsolute(usableFfmpeg)) {
+        const ffmpegDir = path.dirname(usableFfmpeg);
+        process.env.PATH = ffmpegDir + path.delimiter + (process.env.PATH || '');
     }
-    ffmpeg.setFfmpegPath(ffmpegPath);
-    // Prepend ffmpeg directory to PATH so yt-dlp and child processes can locate ffmpeg
-    const ffmpegDir = path.dirname(ffmpegPath);
-    process.env.PATH = ffmpegDir + path.delimiter + (process.env.PATH || '');
+    console.log('[BOOT] ffmpeg binary ready:', usableFfmpeg);
+} else {
+    console.warn('[BOOT] Warning: ffmpeg not found. If running on Termux, install it via: pkg install ffmpeg');
 }
 
 function getYtDlpExecutable() {
@@ -39,6 +85,7 @@ function getYtDlpExecutable() {
 }
 
 function hasNodeRuntime() {
+    if (process.execPath && fs.existsSync(process.execPath)) return true;
     try {
         const check = process.platform === 'win32' ? 'where' : 'which';
         require('child_process').execSync(`${check} node`, { stdio: 'ignore' });
@@ -49,9 +96,15 @@ function hasNodeRuntime() {
 const app = express();
 
 // Secure CORS: Restrict access strictly to local origins (Electron desktop app, localhost, 127.0.0.1)
+// Secure CORS: Allow local origins (Electron app, localhost, loopback, and local private LAN IPs for Termux/home servers)
 const allowedOrigins = [
     /^http:\/\/localhost(:\d+)?$/,
-    /^http:\/\/127\.0\.0\.1(:\d+)?$/
+    /^http:\/\/127\.0\.0\.1(:\d+)?$/,
+    /^http:\/\/\[::1\](:\d+)?$/,
+    /^http:\/\/192\.168\.\d{1,3}\.\d{1,3}(:\d+)?$/,
+    /^http:\/\/10\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?$/,
+    /^http:\/\/172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}(:\d+)?$/,
+    /^http:\/\/[a-zA-Z0-9.-]+\.local(:\d+)?$/
 ];
 app.use(cors({
     origin: (origin, callback) => {
@@ -116,7 +169,7 @@ function getSavedServerPort() {
 let PORT = getSavedServerPort();
 
 // --- Developer Tools: Log Interceptor & SSE ---
-const MAX_LOGS = 500;
+const MAX_LOGS = 2000;
 const devLogs = [];
 const sseClients = new Set();
 
@@ -171,6 +224,15 @@ app.get('/api/dev/logs', (req, res) => {
         sseClients.delete(res);
     });
 });
+
+app.get('/api/dev/logs/history', (req, res) => {
+    res.json(devLogs);
+});
+
+app.delete('/api/dev/logs', (req, res) => {
+    devLogs.length = 0;
+    res.json({ success: true });
+});
 // ----------------------------------------------
 
 function getDefaultSongsDir() {
@@ -181,6 +243,21 @@ function getDefaultSongsDir() {
     }
     if (process.platform === 'darwin') {
         return path.join(home, 'Music', 'songs');
+    }
+    // Check Termux / Android storage locations first
+    if (isTermux) {
+        const androidCandidates = [
+            path.join(home, 'storage', 'music'),
+            path.join(home, 'storage', 'shared', 'Music'),
+            '/sdcard/Music',
+            '/storage/emulated/0/Music',
+            path.join(home, 'Music')
+        ];
+        for (const candidate of androidCandidates) {
+            try {
+                if (fs.existsSync(candidate)) return candidate;
+            } catch {}
+        }
     }
     const musicDir = process.env.XDG_MUSIC_DIR || (home ? path.join(home, 'Music') : '');
     return path.join(musicDir, 'songs');
@@ -201,6 +278,21 @@ function getDefaultExportDir() {
     const home = process.env.USERPROFILE || process.env.HOME || '';
     if (process.platform === 'win32' || process.platform === 'darwin') {
         return path.join(home, 'Music', 'baladio_exports');
+    }
+    // Check Termux / Android storage locations first
+    if (isTermux) {
+        const androidExportCandidates = [
+            path.join(home, 'storage', 'music', 'baladio_exports'),
+            path.join(home, 'storage', 'shared', 'Music', 'baladio_exports'),
+            '/sdcard/Music/baladio_exports',
+            '/storage/emulated/0/Music/baladio_exports'
+        ];
+        for (const candidate of androidExportCandidates) {
+            try {
+                const parent = path.dirname(candidate);
+                if (fs.existsSync(parent)) return candidate;
+            } catch {}
+        }
     }
     const musicDir = process.env.XDG_MUSIC_DIR || (home ? path.join(home, 'Music') : '');
     return path.join(musicDir, 'baladio_exports');
@@ -261,8 +353,15 @@ function migrateLegacyData(sourceDir, targetDir) {
 // Cross-platform safe path containment check (case-insensitive on Windows, case-sensitive on POSIX)
 function isPathWithin(targetPath, parentDir) {
     if (!targetPath || !parentDir) return false;
-    const resolvedTarget = path.resolve(targetPath);
-    const resolvedParent = path.resolve(parentDir);
+    let resolvedTarget = path.resolve(targetPath);
+    let resolvedParent = path.resolve(parentDir);
+    // Resolve symlinks (critical on Termux where ~/storage/music -> /storage/emulated/0/Music)
+    try {
+        if (fs.existsSync(resolvedParent)) resolvedParent = fs.realpathSync(resolvedParent);
+    } catch {}
+    try {
+        if (fs.existsSync(resolvedTarget)) resolvedTarget = fs.realpathSync(resolvedTarget);
+    } catch {}
     if (process.platform === 'win32') {
         return resolvedTarget.toLowerCase().startsWith(resolvedParent.toLowerCase());
     }
@@ -285,7 +384,23 @@ console.log('    Song covers:   ', SONG_COVERS_DIR);
 console.log('    Playlist covers:', PLAYLIST_COVERS_DIR);
 
 console.log('[BOOT] Initializing SQLite database & migrating schema...');
-const Database = require('better-sqlite3');
+let Database;
+try {
+    Database = require('better-sqlite3');
+} catch (sqliteErr) {
+    console.error('\n' + '='.repeat(64));
+    console.error('[CRITICAL] Failed to load native better-sqlite3 module:');
+    console.error(sqliteErr.message);
+    if (isTermux) {
+        console.error('\n[TERMUX ENVIRONMENT DETECTED]');
+        console.error('Termux requires native build tools to compile better-sqlite3:');
+        console.error('  1) Run:  pkg install -y python make clang sqlite');
+        console.error('  2) Run:  npm rebuild better-sqlite3');
+        console.error('  3) Run:  npm start\n');
+    }
+    console.error('='.repeat(64) + '\n');
+    throw sqliteErr;
+}
 const DB_FILE = path.join(DATA_DIR, 'baladio.db');
 const db = new Database(DB_FILE);
 db.pragma('journal_mode = WAL');
@@ -553,6 +668,7 @@ function buildFilenameToUuid(metadataData) {
 }
 
 app.use(express.static(path.join(__dirname, 'public')));
+app.get('/widget.html', (req, res) => res.redirect('/widgets/widget.html'));
 
 // Configure Multer for cover uploads - strictly validates song UUID and MIME type
 const storage = multer.diskStorage({
@@ -846,12 +962,15 @@ app.get('/stream/:id', (req, res) => {
             'Accept-Ranges': 'bytes',
             'Content-Length': chunksize,
             'Content-Type': mimeType,
+            'Cache-Control': 'private, max-age=86400',
         });
         file.pipe(res);
     } else {
         res.writeHead(200, {
             'Content-Length': fileSize,
             'Content-Type': mimeType,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'private, max-age=86400',
         });
         fs.createReadStream(filePath).pipe(res);
     }
@@ -1123,6 +1242,42 @@ app.post('/api/export/save', express.json({ limit: '100mb' }), (req, res) => {
     }
 });
 
+// GET /api/exports - list exported audio tracks from EXPORT_DIR
+app.get('/api/exports', (req, res) => {
+    try {
+        if (!fs.existsSync(EXPORT_DIR)) return res.json({ exports: [] });
+        const files = fs.readdirSync(EXPORT_DIR);
+        const list = files
+            .filter(f => !f.startsWith('.') && /\.(mp3|wav|m4a|flac|ogg)$/i.test(f))
+            .map(filename => {
+                const fullPath = path.join(EXPORT_DIR, filename);
+                try {
+                    const stat = fs.statSync(fullPath);
+                    return {
+                        filename,
+                        size: stat.size,
+                        modifiedAt: Math.floor(stat.mtimeMs)
+                    };
+                } catch { return null; }
+            })
+            .filter(Boolean)
+            .sort((a, b) => b.modifiedAt - a.modifiedAt);
+        res.json({ exports: list });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// GET /api/exports/file/:filename - stream/download an exported audio file
+app.get('/api/exports/file/:filename', (req, res) => {
+    const filename = path.basename(req.params.filename);
+    const filePath = path.join(EXPORT_DIR, filename);
+    if (!isPathWithin(filePath, EXPORT_DIR) || !fs.existsSync(filePath)) {
+        return res.status(404).json({ error: 'Export file not found' });
+    }
+    res.download(filePath, filename);
+});
+
 // POST /api/save-settings - accepts `id` (UUID) instead of `filename`
 app.post('/api/save-settings', (req, res) => {
     const { id, newTitle, newArtist, clearCoverReverted } = req.body;
@@ -1174,6 +1329,29 @@ app.post('/api/upload-cover', upload.single('cover'), (req, res) => {
     metadataData[songId].ignoreID3Cover = false;
     metadataData[songId].coverSource = 'user';
     saveMetadataData(metadataData);
+
+    // Burn cover art into the MP3's ID3 APIC tag so it's embedded in the file itself
+    try {
+        const filename = metadataData[songId]?.filename;
+        if (filename && filename.toLowerCase().endsWith('.mp3')) {
+            const filePath = path.join(SONGS_DIR, filename);
+            const coverPath = path.join(SONG_COVERS_DIR, `${songId}.jpg`);
+            if (fs.existsSync(filePath) && fs.existsSync(coverPath)) {
+                const imgBuffer = fs.readFileSync(coverPath);
+                NodeID3.update({
+                    image: {
+                        mime: 'image/jpeg',
+                        type: { id: 3, name: 'front cover' },
+                        description: 'Cover',
+                        imageBuffer: imgBuffer
+                    }
+                }, filePath);
+                console.log(`[cover] Burned cover into ID3 tags for: ${filename}`);
+            }
+        }
+    } catch (tagErr) {
+        console.warn('[cover] Could not burn cover into ID3 tags:', tagErr.message);
+    }
 
     res.json({ success: true });
 });
@@ -1805,7 +1983,15 @@ app.delete('/api/notifications', (req, res) => {
     res.json({ success: true });
 });
 
-// ─── Discovery API ──────────────────────────────────────────────────────────
+// POST /api/notifications/test - Insert a real test notification for Force Notification btn
+app.post('/api/notifications/test', (req, res) => {
+    db.prepare('INSERT INTO notifications (type, title, body, created_at) VALUES (?, ?, ?, ?)')
+        .run('system', 'Test Notification', 'This is a test notification from the Developer Sandbox.', Date.now());
+    console.log('[Dev] Test notification inserted into DB');
+    res.json({ success: true });
+});
+
+// === Discovery API ==========================================================
 
 const { spawn } = require('child_process');
 
@@ -1906,8 +2092,8 @@ app.post('/api/discovery/download', (req, res) => {
         '--newline'
     ];
 
-    if (ffmpegPath && fs.existsSync(ffmpegPath)) {
-        args.push('--ffmpeg-location', ffmpegPath);
+    if (usableFfmpeg) {
+        args.push('--ffmpeg-location', usableFfmpeg);
     }
     if (hasNodeRuntime()) {
         args.push('--js-runtimes', 'node');
@@ -1925,24 +2111,34 @@ app.post('/api/discovery/download', (req, res) => {
         res.end();
     }, 180000);
 
+    let downloadedFilename = '';
     proc.stdout.on('data', data => {
         const text = data.toString();
         const match = text.match(/\[download\]\s+([\d\.]+)%/);
         if (match) {
             res.write(JSON.stringify({ progress: parseFloat(match[1]) }) + '\n');
         }
+        const destMatch = text.match(/(?:Destination:\s*|\[ExtractAudio\]\s+Destination:\s*)([^\r\n]+)/);
+        if (destMatch && destMatch[1]) {
+            downloadedFilename = path.basename(destMatch[1].trim());
+        }
     });
 
     proc.stderr.on('data', data => stderr += data.toString());
 
-    proc.on('close', code => {
+    proc.on('close', (code, signal) => {
         isFinished = true;
         clearTimeout(timeoutId);
         if (code === 0) {
-            res.write(JSON.stringify({ success: true, filename: `${title}.mp3` }) + '\n');
+            const safeTitle = (title || 'download').replace(/[/\\?%*:|"<>]/g, '-');
+            const finalFilename = downloadedFilename || `${safeTitle}.mp3`;
+            res.write(JSON.stringify({ success: true, filename: finalFilename }) + '\n');
             res.end();
         } else {
-            res.write(JSON.stringify({ success: false, error: stderr.trim() || `yt-dlp exited with code ${code}` }) + '\n');
+            let cleanErr = (stderr || '').trim();
+            const errLines = cleanErr.split('\n').map(l => l.trim()).filter(Boolean);
+            const errorLine = errLines.find(l => l.startsWith('ERROR:')) || errLines[errLines.length - 1] || (signal ? `Download process received ${signal}` : `yt-dlp exited with code ${code}`);
+            res.write(JSON.stringify({ success: false, error: errorLine }) + '\n');
             res.end();
         }
     });
@@ -2032,7 +2228,7 @@ app.get('/api/version', (req, res) => {
 // GET /api/about - app metadata
 app.get('/api/about', (req, res) => {
     const licenseFile = path.join(__dirname, 'LICENSE');
-    let licenseName = pkg.license || 'GPL-3.0';
+    let licenseName = pkg.license || 'MIT';
     if (fs.existsSync(licenseFile)) {
         const content = fs.readFileSync(licenseFile, 'utf8');
         if (/\bMIT\b/i.test(content)) licenseName = 'MIT';
@@ -2060,9 +2256,274 @@ app.get('/api/changelog', (req, res) => {
     }
 });
 
+// GET /api/third-party-licenses - serve third-party licensing audit document
+app.get('/api/third-party-licenses', (req, res) => {
+    const licPath = path.join(__dirname, 'THIRD_PARTY_LICENSES.md');
+    if (fs.existsSync(licPath)) {
+        res.type('text/plain').send(fs.readFileSync(licPath, 'utf8'));
+    } else {
+        res.status(404).send('');
+    }
+});
+
 // GET /api/dev/status - check if dev mode is enabled
 app.get('/api/dev/status', (req, res) => {
     res.json({ enabled: true });
+});
+
+// === Stems (Demucs AI Source Separation) API ================================
+
+const STEMS_DIR = path.join(USER_DATA_DIR, 'stems');
+if (!fs.existsSync(STEMS_DIR)) fs.mkdirSync(STEMS_DIR, { recursive: true });
+
+// Track in-progress separations: songId → { status, progress, error }
+const stemJobs = new Map();
+
+// Detect Python executable (try python3 first, then python)
+function getPythonExecutable() {
+    const check = process.platform === 'win32' ? 'where' : 'which';
+    for (const cmd of ['python3', 'python']) {
+        try {
+            require('child_process').execSync(`${check} ${cmd}`, { stdio: 'ignore' });
+            return cmd;
+        } catch {}
+    }
+    return null;
+}
+
+// Check if Demucs is installed
+function isDemucsInstalled(pythonCmd) {
+    try {
+        require('child_process').execSync(`${pythonCmd} -m demucs --help`, {
+            stdio: 'ignore',
+            timeout: 10000
+        });
+        return true;
+    } catch { return false; }
+}
+
+// GET /api/stems/availability - Check if Demucs is available
+app.get('/api/stems/availability', (req, res) => {
+    const pythonCmd = getPythonExecutable();
+    if (!pythonCmd) {
+        return res.json({ available: false, reason: 'Python not found. Install Python 3.8+ to enable AI stem separation.' });
+    }
+    const hasDemucs = isDemucsInstalled(pythonCmd);
+    if (!hasDemucs) {
+        return res.json({
+            available: false,
+            reason: 'Demucs not installed. Run: pip install demucs',
+            pythonFound: true
+        });
+    }
+    return res.json({ available: true, pythonCmd });
+});
+
+// GET /api/stems/:songId/status - Check stem separation status
+app.get('/api/stems/:songId/status', (req, res) => {
+    const songId = req.params.songId;
+    if (!UUID_RE.test(songId)) return res.status(400).json({ error: 'Invalid song ID' });
+
+    // Check if stems already exist on disk
+    const songStemDir = path.join(STEMS_DIR, songId);
+    const vocalsPath = path.join(songStemDir, 'vocals.wav');
+    const instrumentsPath = path.join(songStemDir, 'no_vocals.wav');
+
+    if (fs.existsSync(vocalsPath) && fs.existsSync(instrumentsPath)) {
+        return res.json({ status: 'ready' });
+    }
+
+    // Check if a job is in progress
+    const job = stemJobs.get(songId);
+    if (job) {
+        return res.json({ status: job.status, progress: job.progress || 0, error: job.error || null });
+    }
+
+    return res.json({ status: 'none' });
+});
+
+// POST /api/stems/:songId - Trigger stem separation
+app.post('/api/stems/:songId', (req, res) => {
+    const songId = req.params.songId;
+    if (!UUID_RE.test(songId)) return res.status(400).json({ error: 'Invalid song ID' });
+
+    // Already ready?
+    const songStemDir = path.join(STEMS_DIR, songId);
+    const vocalsPath = path.join(songStemDir, 'vocals.wav');
+    const instrumentsPath = path.join(songStemDir, 'no_vocals.wav');
+    if (fs.existsSync(vocalsPath) && fs.existsSync(instrumentsPath)) {
+        return res.json({ status: 'ready' });
+    }
+
+    // Already in progress?
+    const existing = stemJobs.get(songId);
+    if (existing && existing.status === 'processing') {
+        return res.json({ status: 'processing', progress: existing.progress || 0 });
+    }
+
+    // Resolve the song file
+    const metadataData = getMetadataData();
+    const songMeta = metadataData[songId];
+    if (!songMeta || !songMeta.filename) {
+        return res.status(404).json({ error: 'Song not found' });
+    }
+    const safeFilename = path.basename(songMeta.filename);
+    const songPath = path.resolve(SONGS_DIR, safeFilename);
+    if (!isPathWithin(songPath, SONGS_DIR) || !fs.existsSync(songPath)) {
+        return res.status(404).json({ error: 'Song file not found on disk' });
+    }
+
+    // Check Python & Demucs
+    const pythonCmd = getPythonExecutable();
+    if (!pythonCmd) {
+        return res.status(500).json({ error: 'Python not found' });
+    }
+    if (!isDemucsInstalled(pythonCmd)) {
+        return res.status(500).json({ error: 'Demucs not installed. Run: pip install demucs' });
+    }
+
+    // Start separation in background
+    stemJobs.set(songId, { status: 'processing', progress: 0 });
+    res.json({ status: 'processing', progress: 0 });
+
+    // Create temp output dir for Demucs, then move results to our cache
+    const tempOutDir = path.join(STEMS_DIR, `_tmp_${songId}_${Date.now()}`);
+    if (!fs.existsSync(tempOutDir)) fs.mkdirSync(tempOutDir, { recursive: true });
+
+    // Use htdemucs (fast & high quality). --two-stems=vocals splits into vocals + no_vocals.
+    const args = [
+        '-m', 'demucs',
+        '--two-stems', 'vocals',
+        '-n', 'htdemucs',
+        '-o', tempOutDir,
+        songPath
+    ];
+
+    console.log(`[Stems] Starting Demucs separation for ${songMeta.title || safeFilename} (${songId})`);
+    const { spawn: spawnProc } = require('child_process');
+    const proc = spawnProc(pythonCmd, args, {
+        env: { ...process.env },
+        stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    let stderrBuf = '';
+
+    proc.stderr.on('data', (data) => {
+        const text = data.toString();
+        stderrBuf += text;
+        // Demucs prints progress like "  3%|...|" to stderr
+        const progressMatch = text.match(/(\d+)%\|/);
+        if (progressMatch) {
+            const pct = parseInt(progressMatch[1], 10);
+            const job = stemJobs.get(songId);
+            if (job) job.progress = pct;
+        }
+    });
+
+    proc.stdout.on('data', (data) => {
+        // Demucs may also print progress to stdout in some versions
+        const text = data.toString();
+        const progressMatch = text.match(/(\d+)%\|/);
+        if (progressMatch) {
+            const pct = parseInt(progressMatch[1], 10);
+            const job = stemJobs.get(songId);
+            if (job) job.progress = pct;
+        }
+    });
+
+    proc.on('close', (code) => {
+        if (code !== 0) {
+            console.error(`[Stems] Demucs failed for ${songId} (exit ${code}):`, stderrBuf.slice(-500));
+            stemJobs.set(songId, { status: 'error', error: `Demucs exited with code ${code}` });
+            // Cleanup temp dir
+            try { fs.rmSync(tempOutDir, { recursive: true, force: true }); } catch {}
+            return;
+        }
+
+        // Demucs outputs to: <tempOutDir>/htdemucs/<trackname>/vocals.wav and no_vocals.wav
+        // Find the output directory (track name = filename without extension)
+        try {
+            const modelDir = path.join(tempOutDir, 'htdemucs');
+            if (!fs.existsSync(modelDir)) {
+                throw new Error('Demucs output directory not found');
+            }
+            const trackDirs = fs.readdirSync(modelDir).filter(d =>
+                fs.statSync(path.join(modelDir, d)).isDirectory()
+            );
+            if (trackDirs.length === 0) {
+                throw new Error('No track output directory found');
+            }
+            const trackDir = path.join(modelDir, trackDirs[0]);
+            const srcVocals = path.join(trackDir, 'vocals.wav');
+            const srcInstruments = path.join(trackDir, 'no_vocals.wav');
+
+            if (!fs.existsSync(srcVocals) || !fs.existsSync(srcInstruments)) {
+                throw new Error('Stem WAV files not found in Demucs output');
+            }
+
+            // Move to cache directory
+            if (!fs.existsSync(songStemDir)) fs.mkdirSync(songStemDir, { recursive: true });
+            fs.renameSync(srcVocals, vocalsPath);
+            fs.renameSync(srcInstruments, instrumentsPath);
+
+            console.log(`[Stems] Separation complete for ${songId}`);
+            stemJobs.set(songId, { status: 'ready', progress: 100 });
+
+        } catch (moveErr) {
+            console.error(`[Stems] Failed to move stem files for ${songId}:`, moveErr.message);
+            stemJobs.set(songId, { status: 'error', error: moveErr.message });
+        }
+
+        // Cleanup temp dir
+        try { fs.rmSync(tempOutDir, { recursive: true, force: true }); } catch {}
+    });
+
+    proc.on('error', (err) => {
+        console.error(`[Stems] Failed to spawn Demucs for ${songId}:`, err.message);
+        stemJobs.set(songId, { status: 'error', error: err.message });
+        try { fs.rmSync(tempOutDir, { recursive: true, force: true }); } catch {}
+    });
+});
+
+// GET /stream/stems/:songId/:stem - Stream a separated stem (vocals or instruments)
+app.get('/stream/stems/:songId/:stem', (req, res) => {
+    const { songId, stem } = req.params;
+    if (!UUID_RE.test(songId)) return res.status(400).send('Invalid song ID');
+
+    const stemFile = stem === 'vocals' ? 'vocals.wav' : 'no_vocals.wav';
+    const filePath = path.join(STEMS_DIR, songId, stemFile);
+
+    if (!isPathWithin(filePath, STEMS_DIR) || !fs.existsSync(filePath)) {
+        return res.status(404).send('Stem not found');
+    }
+
+    const stat = fs.statSync(filePath);
+    const fileSize = stat.size;
+    const range = req.headers.range;
+
+    if (range) {
+        const parts = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+        const chunksize = (end - start) + 1;
+        const file = fs.createReadStream(filePath, { start, end });
+        res.writeHead(206, {
+            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': chunksize,
+            'Content-Type': 'audio/wav',
+            'Cache-Control': 'private, max-age=86400',
+        });
+        file.pipe(res);
+    } else {
+        res.writeHead(200, {
+            'Content-Length': fileSize,
+            'Content-Type': 'audio/wav',
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'private, max-age=86400',
+        });
+        fs.createReadStream(filePath).pipe(res);
+    }
 });
 
 // POST /api/server/shutdown - Graceful shutdown for desktop app
@@ -2088,11 +2549,31 @@ function saveServerPort(port) {
     }
 }
 
+function getLocalIpAddresses() {
+    try {
+        const interfaces = os.networkInterfaces();
+        const addresses = [];
+        for (const name of Object.keys(interfaces)) {
+            for (const iface of interfaces[name]) {
+                if (iface.family === 'IPv4' && !iface.internal) {
+                    addresses.push(iface.address);
+                }
+            }
+        }
+        return addresses;
+    } catch { return []; }
+}
+
 function startListening(targetPort) {
     const srv = app.listen(targetPort, () => {
         PORT = targetPort;
         console.log(`[BOOT] Baladio server ready on port ${PORT}`);
-        console.log(`Server running on http://localhost:${PORT}`);
+        console.log(`  > Local:   http://localhost:${PORT}`);
+        const ips = getLocalIpAddresses();
+        ips.forEach(ip => console.log(`  > Network: http://${ip}:${PORT}`));
+        if (isTermux) {
+            console.log('[TERMUX] Server is running in Termux (Android) environment.');
+        }
     });
 
     srv.on('error', (err) => {

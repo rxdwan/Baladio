@@ -2,21 +2,32 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#0b0d18">
     <title>Baladio</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&family=Noto+Sans+Arabic:wght@700;900&family=Noto+Sans+Bengali:wght@700;900&family=Noto+Sans+Devanagari:wght@600;700;900&family=Noto+Sans+JP:wght@700;900&family=Noto+Sans+KR:wght@700;900&family=Noto+Sans+Malayalam:wght@600;700;900&family=Noto+Sans+SC:wght@700;900&family=Noto+Sans+Tamil:wght@700;900&family=Noto+Sans+Thai:wght@700;900&display=swap" rel="stylesheet">
     <link rel="shortcut icon" href="assets/logo.png" type="image/png">
     <link rel="stylesheet" href="style.css">
-    <!-- Electron integration: runs synchronously so CSS classes are set before first paint -->
+    <!-- Electron & Device integration: runs synchronously so CSS classes are set before first paint -->
     <script>
         (function() {
-            if (typeof window !== 'undefined' && window.electronAPI && window.electronAPI.isElectron) {
-                var html = document.documentElement;
+            var html = document.documentElement;
+            var isElectron = typeof window !== 'undefined' && window.electronAPI && window.electronAPI.isElectron;
+            if (isElectron) {
                 html.classList.add('electron');
                 if (window.electronAPI.platform) html.classList.add('platform-' + window.electronAPI.platform);
             }
+            var uaMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '');
+            var narrowViewport = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+            var coarsePointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+            var hasTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || coarsePointer;
+            var isMobile = (!isElectron && (uaMobile || narrowViewport)) || (isElectron && narrowViewport);
+            html.classList.add(isMobile ? 'is-mobile' : 'is-desktop');
+            if (hasTouch) html.classList.add('is-touch');
         })();
     </script>
 </head>
@@ -111,6 +122,10 @@
     <!-- Main -->
     <main class="main-content">
         <header class="top-bar">
+            <div class="mobile-top-brand">
+                <img src="assets/logo.png" alt="Baladio" class="mobile-top-logo">
+                <span class="mobile-top-title">Baladio</span>
+            </div>
             <button id="btn-back-home" class="btn-glass btn-back-topbar hidden">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>
                 Back
@@ -120,10 +135,31 @@
                 <input type="text" id="search-input" class="glass-input search-with-icon" placeholder="Search songs or artists...">
                 <div id="search-results" class="search-results glass-panel hidden"></div>
             </div>
-            <button id="btn-theme-toggle" class="theme-toggle-btn" title="Switch theme">
-                <svg id="theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
-                <svg id="theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            </button>
+            <div class="top-bar-actions">
+                <button id="btn-mobile-discovery" class="theme-toggle-btn mobile-only-action" title="Discovery" aria-label="Discovery">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                </button>
+                <button id="btn-mobile-notifications" class="theme-toggle-btn mobile-only-action notif-btn" title="Notifications" aria-label="Notifications" style="position: relative;">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+                    <span class="notif-dot hidden" id="mobile-notif-dot" style="position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; background: #ef4444; border-radius: 50%; border: 2px solid var(--bg-primary);"></span>
+                </button>
+                <button id="btn-downloads" class="theme-toggle-btn downloads-btn" title="Downloads & Exports">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                        <polyline points="7 10 12 15 17 10"/>
+                        <line x1="12" y1="15" x2="12" y2="3"/>
+                    </svg>
+                    <span id="downloads-badge" class="downloads-badge hidden">0</span>
+                    <span id="downloads-indicator-dot" class="downloads-indicator-dot hidden"></span>
+                </button>
+                <button id="btn-theme-toggle" class="theme-toggle-btn" title="Switch theme">
+                    <svg id="theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+                    <svg id="theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                </button>
+                <button id="btn-mobile-settings" class="theme-toggle-btn mobile-only-action" title="Settings" aria-label="Settings">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </button>
+            </div>
         </header>
 
         <!-- HOME -->
@@ -205,6 +241,10 @@
                         Updates
                         <span class="update-nav-dot hidden" id="update-nav-dot"></span>
                     </button>
+                    <button class="settings-nav-item" data-panel="panel-widget">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="6" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="15" y="13" width="6" height="8" rx="2"/></svg>
+                        Desktop Widget
+                    </button>
                     <div class="settings-nav-divider"></div>
                     <button class="settings-nav-item" data-panel="panel-about">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
@@ -266,22 +306,22 @@
                         <div class="settings-panel-desc">Choose how lyrics are presented in fullscreen mode.</div>
 
                         <div class="settings-card">
-                            <label class="settings-radio-row" style="display: flex; align-items: center; gap: 14px; cursor: pointer;">
-                                <input type="radio" name="lyrics-mode" value="standard" id="setting-lyrics-standard" style="width: 18px; height: 18px; accent-color: var(--accent); flex-shrink: 0; cursor: pointer;">
-                                <div>
+                            <label class="settings-radio-row" for="setting-lyrics-standard">
+                                <input type="radio" name="lyrics-mode" value="standard" id="setting-lyrics-standard" class="app-radio-input">
+                                <div class="settings-radio-content">
                                     <div class="settings-row-label">Standard</div>
                                     <div class="settings-row-sub">Scrolling karaoke-style lyrics in the fullscreen view</div>
                                 </div>
+                                <span class="app-radio-circle"></span>
                             </label>
                             
-                            <div style="height: 1px; background: var(--border-color); margin: 12px 0;"></div>
-                            
-                            <label class="settings-radio-row" style="display: flex; align-items: center; gap: 14px; cursor: pointer;">
-                                <input type="radio" name="lyrics-mode" value="cinematic" id="setting-lyrics-cinematic" style="width: 18px; height: 18px; accent-color: var(--accent); flex-shrink: 0; cursor: pointer;">
-                                <div>
+                            <label class="settings-radio-row" for="setting-lyrics-cinematic">
+                                <input type="radio" name="lyrics-mode" value="cinematic" id="setting-lyrics-cinematic" class="app-radio-input">
+                                <div class="settings-radio-content">
                                     <div class="settings-row-label">Cinematic</div>
                                     <div class="settings-row-sub">Per-word karaoke highlight - requires word-level timestamps (Enhanced LRC)</div>
                                 </div>
+                                <span class="app-radio-circle"></span>
                             </label>
                         </div>
                     </div>
@@ -456,6 +496,25 @@
                             </div>
                         </div>
                         
+                        <!-- Incognito Mode -->
+                        <div class="settings-card" id="incognito-mode-card">
+                            <div class="settings-row" style="align-items: center; justify-content: space-between; gap: 14px;">
+                                <div class="settings-row-info">
+                                    <div class="settings-row-label" style="display: flex; align-items: center; gap: 10px;">
+                                        <span class="incognito-icon" id="incognito-icon">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                                        </span>
+                                        Incognito Mode
+                                    </div>
+                                    <div class="settings-row-sub">When enabled, Baladio won't save playback history, analytics, or download records for this session.</div>
+                                </div>
+                                <label class="custom-switch">
+                                    <input type="checkbox" id="setting-incognito-mode">
+                                    <span class="custom-switch-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+
                         <!-- Developer Tools -->
                         <div class="settings-card dev-tools-card hidden" id="dev-tools-card">
                             <div class="settings-row">
@@ -631,7 +690,7 @@
                             <div class="about-meta-item">
                                 <div class="about-meta-label">License</div>
                                 <div class="about-meta-value">
-                                    <span class="settings-badge" id="about-license">GPL-3.0</span>
+                                    <span class="settings-badge" id="about-license">MIT</span>
                                 </div>
                             </div>
                             <div class="about-meta-item">
@@ -651,6 +710,116 @@
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                                 Changelog
                             </button>
+                        </div>
+                    </div>
+
+                    <!-- Desktop Widget Panel -->
+                    <div id="panel-widget" class="settings-panel">
+                        <div class="settings-panel-title">Desktop Widget</div>
+                        <div class="settings-panel-desc">Control the floating mini-player that appears on your desktop during playback.</div>
+
+                        <!-- Enable toggle -->
+                        <div class="settings-card">
+                            <div class="settings-row">
+                                <div class="settings-row-info">
+                                    <div class="settings-row-label">Enable Desktop Widget</div>
+                                    <div class="settings-row-sub">Show a floating widget on your desktop while music is playing</div>
+                                </div>
+                                <label class="custom-switch">
+                                    <input type="checkbox" id="setting-widget-enable" checked>
+                                    <span class="custom-switch-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- When to Display + Window Priority -->
+                        <div class="settings-card" style="margin-top: 14px;">
+                            <div class="settings-row-label" style="margin-bottom: 4px;">When to Display</div>
+                            <div class="settings-row-sub" style="margin-bottom: 14px;">Show the widget when the app window is…</div>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-trigger" value="minimized" class="app-radio-input">
+                                    <span>Minimized</span>
+                                </label>
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-trigger" value="hidden" class="app-radio-input">
+                                    <span>Hidden / Tray</span>
+                                </label>
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-trigger" value="both" class="app-radio-input" checked>
+                                    <span>Both</span>
+                                </label>
+                            </div>
+
+                            <div style="height: 1px; background: var(--border-color); margin: 14px 0;"></div>
+
+                            <div class="settings-row-label" style="margin-bottom: 4px;">Window Priority</div>
+                            <div class="settings-row-sub" style="margin-bottom: 14px;">Whether the widget appears above all other windows</div>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-priority" value="top" class="app-radio-input" checked>
+                                    <span>Always on Top</span>
+                                </label>
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-priority" value="normal" class="app-radio-input">
+                                    <span>Normal Priority</span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Widget Style -->
+                        <div class="settings-card" style="margin-top: 14px;">
+                            <div class="settings-row-label" style="margin-bottom: 4px;">Widget Style</div>
+                            <div class="settings-row-sub" style="margin-bottom: 14px;">Choose the layout of the floating widget</div>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-kind" value="pill" class="app-radio-input">
+                                    <span>Pill</span>
+                                </label>
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-kind" value="card" class="app-radio-input" checked>
+                                    <span>Card</span>
+                                </label>
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-kind" value="mini" class="app-radio-input">
+                                    <span>Mini</span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Widget Theme -->
+                        <div class="settings-card" style="margin-top: 14px;">
+                            <div class="settings-row-label" style="margin-bottom: 4px;">Widget Theme</div>
+                            <div class="settings-row-sub" style="margin-bottom: 14px;">Color style of the widget</div>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-theme" value="standard" class="app-radio-input" checked>
+                                    <span>Standard</span>
+                                </label>
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-theme" value="dark" class="app-radio-input">
+                                    <span>Dark</span>
+                                </label>
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-theme" value="light" class="app-radio-input">
+                                    <span>Light</span>
+                                </label>
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-theme" value="system" class="app-radio-input">
+                                    <span>System</span>
+                                </label>
+                                <label class="widget-trigger-btn">
+                                    <input type="radio" name="widget-theme" value="detect" class="app-radio-input">
+                                    <span>Detect from Art</span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Live Preview -->
+                        <div class="settings-card" style="margin-top: 14px;">
+                            <div class="settings-row-label" style="margin-bottom: 4px;">Live Preview</div>
+                            <div class="settings-row-sub" style="margin-bottom: 14px;">Preview how your widget will look</div>
+                            <div id="widget-live-preview-stage" style="min-height: 120px; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.15); border-radius: 14px; padding: 24px;"></div>
                         </div>
                     </div>
 
@@ -677,6 +846,10 @@
                 <div class="library-header">
                     <h2>Your Library</h2>
                     <div class="library-header-actions">
+                        <button id="btn-mobile-new-playlist" class="btn-liquid btn-small mobile-only-action">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                            New Playlist
+                        </button>
                         <button id="btn-library-cancel" class="btn-glass btn-small hidden" style="color:var(--danger-color);">
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                             Cancel
@@ -788,6 +961,28 @@
 <!-- Fullscreen Player -->
 <div id="fullscreen-player" class="fullscreen-view hidden">
     <div class="fs-bg" id="fs-bg"></div>
+    <div id="fs-mobile-header" class="fs-mobile-header">
+        <button id="btn-fs-mobile-close" class="fs-mobile-hdr-btn" title="Close Now Playing" aria-label="Close Now Playing">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <span class="fs-mobile-hdr-title">Now Playing</span>
+        <div class="fs-mobile-hdr-right">
+            <button id="btn-fs-mobile-lyrics" class="fs-mobile-hdr-btn" title="Toggle Lyrics" aria-label="Toggle Lyrics">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="23"></line>
+                    <line x1="8" y1="23" x2="16" y2="23"></line>
+                </svg>
+            </button>
+            <button id="btn-fs-mobile-queue" class="fs-mobile-hdr-btn" title="Play Queue" aria-label="Play Queue">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
+                    <line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>
+                </svg>
+            </button>
+        </div>
+    </div>
     <div class="fs-floaties" aria-hidden="true">
         <span class="floaty f1 fullscreen">&#9834;</span>
         <span class="floaty f2 fullscreen">&#10022;</span>
@@ -826,6 +1021,9 @@
 
 <!-- Player Bar -->
 <footer class="player-bar glass-panel hidden" id="player-bar">
+    <div id="mobile-mini-progress" class="mobile-mini-progress" aria-hidden="true">
+        <div id="mobile-mini-progress-fill" class="mobile-mini-progress-fill"></div>
+    </div>
     <!-- Player toggle tab -->
     <button id="btn-toggle-player" class="btn-toggle-player hidden" title="Hide player">
         <span id="toggle-player-hide-icon">
@@ -856,6 +1054,9 @@
     </div>
     <div class="player-center">
         <div class="player-controls">
+            <button id="btn-random" class="btn-icon" title="Random Song (R)">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+            </button>
             <button id="btn-prev" class="btn-icon" title="Previous (Shift+←)">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
             </button>
@@ -1223,8 +1424,13 @@
 
                 <!-- === Cover Art Manager === -->
                 <div class="discovery-section" id="disc-section-covers">
+                    <div class="disc-search-bar">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                        <input id="disc-covers-search-input" class="glass-input" type="text" placeholder="Search songs by title or artist…">
+                    </div>
                     <!-- Filter chips -->
                     <div class="disc-cover-filters">
+                        <button class="disc-filter-chip" data-filter="all">All</button>
                         <button class="disc-filter-chip active" data-filter="no-cover">
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
                             No Cover
@@ -1255,6 +1461,7 @@
     </div>
 </div>
 
+    <div id="toast-container-left" class="toast-container-left" aria-live="polite"></div>
     <div id="toast-container-right" class="toast-container-right" aria-live="polite"></div>
     <div id="toast-container-bottom" class="toast-container-bottom" aria-live="polite"></div>
 <!-- Interactive Image Cropper Modal -->
@@ -1363,22 +1570,49 @@
             <div class="dev-modal-toolbar">
                 <span class="dev-toolbar-label">Sandbox Actions</span>
                 <div class="dev-toolbar-btns">
-                    <button class="dev-action-btn success" onclick="showToast('Success Toast Test', 'FromBottom', 'green')">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                        Test Success
-                    </button>
-                    <button class="dev-action-btn error" onclick="showToast('Error Toast Test', 'FromBottom', 'red')">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                        Test Error
-                    </button>
-                    <button class="dev-action-btn warn" onclick="showToast('Warning Toast Test', 'FromBottom', 'yellow')">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                        Test Warning
-                    </button>
-                    <button class="dev-action-btn info" onclick="fetchNotifications()">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-                        Force Notifications
-                    </button>
+
+                    <!-- Toast Notifications Group -->
+                    <div class="dev-action-group">
+                        <span class="dev-action-group-label">Test Toast Notifications</span>
+                        <div class="dev-action-group-btns">
+                            <button class="dev-action-btn success" onclick="window._devTestToast('success')">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                                Success
+                            </button>
+                            <button class="dev-action-btn error" onclick="window._devTestToast('error')">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                                Error
+                            </button>
+                            <button class="dev-action-btn warn" onclick="window._devTestToast('warn')">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                                Warning
+                            </button>
+                            <button class="dev-action-btn info" onclick="window._devTestToast('info')">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                                Info
+                            </button>
+                            <button class="dev-action-btn accent" onclick="window._devTestToast('accent')">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                                Accent
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Other Actions -->
+                    <div class="dev-action-group">
+                        <span class="dev-action-group-label">Other</span>
+                        <div class="dev-action-group-btns">
+                            <button class="dev-action-btn info" onclick="window._devForceNotifications()">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                                Force Notifications
+                            </button>
+                            <button class="dev-action-btn success" onclick="window._devSaveLog()">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                                Save Log
+                            </button>
+                        </div>
+                    </div>
+
                 </div>
             </div>
 
@@ -1526,6 +1760,10 @@
                     <span id="queue-context-label" class="queue-context-label">Playing from Library</span>
                 </div>
                 <div class="modal-queue-header-right">
+                    <button id="btn-shuffle-queue" class="btn-glass btn-small" title="Shuffle Queue Order" style="display:inline-flex;align-items:center;gap:5px;">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+                        Shuffle
+                    </button>
                     <button id="btn-clear-queue" class="btn-glass btn-small" title="Clear User Queue">Clear Queue</button>
                     <button id="btn-close-queue" class="btn-icon" title="Close Queue">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -1559,6 +1797,86 @@
                     <div id="queue-context-list" class="queue-list">
                         <!-- Populated dynamically -->
                     </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+
+    <!-- ══════════════════════════════════════════════════
+         MODAL: Downloads & Exports Centre
+    ═══════════════════════════════════════════════════ -->
+    <div id="downloads-overlay" class="modal-backdrop hidden">
+        <div class="glass-panel modal modal-downloads">
+            <div class="modal-downloads-header">
+                <div class="modal-downloads-header-left">
+                    <div style="display:flex;align-items:center;gap:10px;">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent-purple)">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                            <polyline points="7 10 12 15 17 10"/>
+                            <line x1="12" y1="15" x2="12" y2="3"/>
+                        </svg>
+                        <h3 style="margin:0;">Downloads & Exports</h3>
+                    </div>
+                    <span id="downloads-context-label" class="downloads-context-label">Manage downloaded tracks, live progress & audio exports</span>
+                </div>
+                <div class="modal-downloads-header-right">
+                    <button id="btn-clear-downloads-history" class="btn-glass btn-small" title="Clear Finished History">Clear History</button>
+                    <button id="btn-close-downloads" class="btn-icon" title="Close Downloads">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Filter tabs -->
+            <div class="downloads-nav-tabs">
+                <button class="downloads-tab active" data-tab="all">All</button>
+                <button class="downloads-tab" data-tab="active">
+                    Active
+                    <span id="downloads-tab-active-count" class="downloads-tab-count hidden">0</span>
+                </button>
+                <button class="downloads-tab" data-tab="downloads">Music Downloads</button>
+                <button class="downloads-tab" data-tab="exports">Audio Exports</button>
+            </div>
+
+            <!-- Scrollable content -->
+            <div class="downloads-content-scroll" id="downloads-content-scroll">
+                <!-- Live In-Progress Downloads / Exports Section -->
+                <div id="downloads-live-section" class="downloads-section hidden">
+                    <div class="downloads-section-title-row">
+                        <span class="downloads-section-title">In Progress</span>
+                        <span class="downloads-live-pulse-dot"></span>
+                    </div>
+                    <div id="downloads-live-list" class="downloads-live-list">
+                        <!-- Populated dynamically -->
+                    </div>
+                </div>
+
+                <!-- History Section -->
+                <div id="downloads-history-section" class="downloads-section">
+                    <div class="downloads-section-title-row">
+                        <span class="downloads-section-title">Completed</span>
+                        <span id="downloads-history-count" class="downloads-count-badge">0</span>
+                    </div>
+                    <div id="downloads-history-list" class="downloads-history-list">
+                        <!-- Populated dynamically -->
+                    </div>
+                </div>
+
+                <!-- Empty State -->
+                <div id="downloads-empty-state" class="downloads-empty-state hidden">
+                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.35;margin-bottom:12px;">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                        <polyline points="7 10 12 15 17 10"/>
+                        <line x1="12" y1="15" x2="12" y2="3"/>
+                    </svg>
+                    <p style="margin:0;font-weight:600;font-size:0.95rem;">No downloads or exports yet</p>
+                    <p style="margin:4px 0 16px;font-size:0.8rem;color:var(--text-secondary);max-width:320px;text-align:center;">
+                        Songs downloaded from YouTube or exported with audio effects will appear here.
+                    </p>
+                    <button id="btn-empty-goto-discovery" class="btn-glass btn-small" style="border-radius:999px;">
+                        Browse & Download Music
+                    </button>
                 </div>
             </div>
         </div>

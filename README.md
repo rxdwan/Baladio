@@ -3,26 +3,23 @@
 <img src="public/assets/banner.png" alt="logo" width="90%">
 
 # Baladio
-In French, *baladeur* is a noun that means a personal stereo, portable music player, or walkman. `Baladio` is a combination of "baladeur" and "audio". Pronunciation: **bah-LAH-dee-oh.**
+In French, *baladeur* means a personal stereo or portable music player. `Baladio` is a combination of "baladeur" and "audio" (**bah-LAH-dee-oh**).
 
-**A self-hosted, privacy-first desktop music player with a glassmorphism UI, spatial 8D audio, and listening analytics.**
+**Local-first desktop music player with spatial 8D audio, synced lyrics, and listening analytics.**
 
 ![Electron](https://img.shields.io/badge/Electron-Desktop-47848F?logo=electron&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)
 ![Express](https://img.shields.io/badge/Express-4.x-000000?logo=express)
 ![yt-dlp](https://img.shields.io/badge/yt--dlp-Integrated-red?logo=youtube&logoColor=white)
 ![Vanilla JS](https://img.shields.io/badge/Frontend-Vanilla%20JS-f7df1e?logo=javascript&logoColor=black)
-![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)
 
-[Features](#features) · [Getting Started](#getting-started) · [Screenshots](#screenshots) · [Keyboard Shortcuts](#keyboard-shortcuts) · [Project Structure](#project-structure) · [License](#license)
+[Getting Started](#getting-started) · [Demucs Setup](#demucs-setup-optional) · [Keyboard Shortcuts](#keyboard-shortcuts) · [Acknowledgements](#acknowledgements) · [License](#license)
 
 </div>
 
-**Product Page**: [Visit Baladio's product page](https://rxdwan.github.io/baladio-product-page)
-
-> [!TIP]
-> **Prebuilt Binaries Available:** You can download ready-to-run desktop packages directly from the **[Releases](https://github.com/rxdwan/baladio/releases)** page (Windows `.exe` installer, macOS `.dmg`, and Linux `.AppImage`).
+**Product Page**: [rxdwan.github.io/baladio-product-page](https://rxdwan.github.io/baladio-product-page)
 
 <div align="center">
 
@@ -36,77 +33,57 @@ In French, *baladeur* is a noun that means a personal stereo, portable music pla
 
 ---
 
-## Features
-
-- **Local-First & Privacy-Focused** - plays audio files directly from your machine. No mandatory accounts, no cloud streaming, no telemetry tracking.
-- **Spatial 8D Audio** - HRTF-based binaural panning using the Web Audio API. Smooth spatial rotation continues seamlessly in the background without timer throttling.
-- **Studio Reverb & DSP Effects** - convolution reverb with dual Room/Plate modes, Gaussian early reflections, pitch-shifted bass boost, and custom playback speeds (0.5× to 2.0×).
-- **Listening Analytics** - home dashboard tracking top songs, top artists, hottest playlists, daily play counts, artists explored, and day streaks.
-- **Synced Lyrics** - real-time synchronized lyrics fetched silently via [LRCLIB](https://lrclib.net/) with scrolling karaoke fullscreen mode, manual candidate matching, and custom `.lrc`/`.txt` file uploads.
-- **Smart Metadata & Cover Art** - reads embedded ID3 tags, extracts MP4 first-frame thumbnails, automatically fetches high-res iTunes art, and supports custom user uploads with disk renaming (`{Artist} - {Title}.ext`).
-- **Export with Effects** - exports any track with your active effect chain (8D, reverb, speed) applied into an MP3 file via `OfflineAudioContext`.
-
----
-
 ## Getting Started
 
-### Option 1: Download Prebuilt Desktop App (Recommended)
+### Prebuilt Desktop App (Recommended)
 
-Grab the latest release package for your operating system from the **[Releases](https://github.com/rxdwan/baladio/releases)** page:
+Download the latest installer for your OS from **[Releases](https://github.com/rxdwan/baladio/releases)**:
 
-* **Windows**: Download `Baladio-win-3.0.0.exe` (NSIS installer).
-* **macOS**: Download `Baladio-mac-3.0.0.dmg` (drag to Applications)
-* **Linux**: Download `Baladio-linux-3.0.0.deb` (use your package manager to install).
+* **Windows**: `.exe` installer
+* **macOS**: `.dmg` (drag to Applications)
+* **Linux**: `.AppImage` / `.deb`
 
-> **Note:** On first run, Baladio automatically sets up your local SQLite database and downloads the latest `yt-dlp` YouTube streaming engine. No Python or manual command-line setups are required!
+> **Note:** On first launch, Baladio initializes its local database and downloads `yt-dlp` automatically.
 
----
+### Running from Source
 
-### Option 2: Running from Source (Developers)
-
-#### 1. Clone the repository
 ```bash
 git clone https://github.com/rxdwan/baladio.git
 cd baladio
-```
-
-#### 2. Install dependencies
-```bash
 npm install
-```
-
-#### 3. Run Baladio Desktop
-```bash
 npm run electron
 ```
 
----
-
 ### Adding Your Music
 
-Place your music files (`.mp3`, `.m4a`, `.flac`, `.wav`, or `.ogg`) in a `songs/` folder **one level above** `Baladio/`:
+By default, Baladio reads music from `~/Music/songs` (you can change this anytime in **Settings > Data & Storage**). Supported formats include `.mp3`, `.m4a`, `.flac`, `.wav`, and `.ogg`.
 
-```
-your-music-directory/
-├── songs/               ← drop your audio files here
-│   ├── track1.mp3
-│   ├── track2.flac
-│   └── track3.m4a
-```
-
-> **Tip:** You can quickly open your local songs folder at any time directly from Baladio using the shortcut `Ctrl + Shift + O` (or `Cmd + Shift + O` on macOS).
-
----
+> **Tip:** Press `Ctrl + Shift + O` (`Cmd + Shift + O` on macOS) to open your songs folder.
 
 ### Building Packages Locally
 
-To compile standalone desktop binaries on your machine:
-
 ```bash
-npm run electron:build:win    # Windows NSIS installer (.exe)
-npm run electron:build:mac    # macOS .dmg 
-npm run electron:build:linux  # Linux .deb
+npm run electron:build:win    # Windows (.exe)
+npm run electron:build:mac    # macOS (.dmg)
+npm run electron:build:linux  # Linux (.AppImage / .deb)
 ```
+
+---
+
+## Demucs Setup (Optional)
+
+Baladio's **Split 8D** mode can separate vocals and instruments using [Demucs](https://github.com/facebookresearch/demucs) (`htdemucs`). Without Demucs, Split 8D falls back to standard Mid/Side separation.
+
+1. Make sure **Python** (`3.8+`) is installed and available on your `PATH`.
+2. Install Demucs:
+   ```bash
+   pip install demucs
+   ```
+3. Verify the installation:
+   ```bash
+   python -m demucs --help
+   ```
+4. Restart Baladio, open **Audio Effects**, enable **8D**, and turn on **Split 8D**. Stems are cached locally after the first run per song.
 
 ---
 
@@ -117,28 +94,28 @@ npm run electron:build:linux  # Linux .deb
 | `Space` | Play / Pause |
 | `F` | Toggle fullscreen view |
 | `L` | Toggle lyrics (fullscreen view) |
-| `M` | Mute / Unmute audio |
-| `Esc` | Navigate back / Close active overlay |
-| `→` | Seek 5 seconds forward |
-| `←` | Seek 5 seconds backward |
-| `Shift` + `→` | Next track |
-| `Shift` + `←` | Previous track |
-| `Ctrl` + `Shift` + `O` | Open local songs folder in File Explorer / Finder |
+| `Q` | Toggle play queue |
+| `R` | Play random song |
+| `/` | Focus search |
+| `M` | Mute / Unmute |
+| `Esc` | Go back / Close overlay |
+| `→` / `←` | Seek 5s forward / backward |
+| `Shift` + `→` / `←` | Next / Previous track |
+| `Ctrl` + `Shift` + `O` | Open songs folder |
 
 ---
 
 ## Acknowledgements
 
-Built with:
-- [Electron](https://www.electronjs.org/) - Cross-platform desktop framework
-- [Express.js](https://expressjs.com/) - Node.js local streaming backend
-- [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) - High-performance local SQLite database
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) - YouTube audio download engine
-- [LRCLIB](https://lrclib.net/) - Free, open-source synced lyrics API
-- [music-metadata](https://github.com/borewit/music-metadata) - Audio tag parsing
-- [node-id3](https://github.com/Zazama/node-id3) - MP3 ID3 tag writing
-- [fluent-ffmpeg](https://github.com/fluent-ffmpeg/node-fluent-ffmpeg) - MP4 thumbnail extraction
-- Web Audio API - 8D spatial audio, convolution reverb, and offline rendering
+- [Electron](https://www.electronjs.org/)
+- [Express.js](https://expressjs.com/)
+- [better-sqlite3](https://github.com/WiseLibs/better-sqlite3)
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+- [Demucs](https://github.com/facebookresearch/demucs)
+- [LRCLIB](https://lrclib.net/)
+- [music-metadata](https://github.com/borewit/music-metadata)
+- [node-id3](https://github.com/Zazama/node-id3)
+- [fluent-ffmpeg](https://github.com/fluent-ffmpeg/node-fluent-ffmpeg)
 
 ---
 
@@ -146,5 +123,5 @@ Built with:
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 (GPLv3). See the [LICENSE](LICENSE) file for details.
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+Licensed under the MIT License. See [LICENSE](LICENSE) for details.  
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)

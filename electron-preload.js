@@ -8,12 +8,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
     openExternal:    (url) => ipcRenderer.send('shell:open-external', url),
 
     // Window controls
-    minimize:     () => ipcRenderer.send('window:minimize'),
-    maximize:     () => ipcRenderer.send('window:maximize'),
-    hideWindow:   () => ipcRenderer.send('window:hide'),
-    close:        () => ipcRenderer.send('window:close'),
-    quit:         () => ipcRenderer.send('window:quit'),
-    isMaximized:  () => ipcRenderer.invoke('window:is-maximized'),
+    minimize:       () => ipcRenderer.send('window:minimize'),
+    maximize:       () => ipcRenderer.send('window:maximize'),
+    minimizeToTray: () => ipcRenderer.send('window:minimize-to-tray'),
+    hideWindow:     () => ipcRenderer.send('window:hide'),
+    close:          () => ipcRenderer.send('window:close'),
+    quit:           () => ipcRenderer.send('window:quit'),
+    isMaximized:    () => ipcRenderer.invoke('window:is-maximized'),
+    onWindowStateChange: (cb) => {
+        const handler = (_e, state) => cb(state);
+        ipcRenderer.on('window:state-changed', handler);
+        return () => ipcRenderer.removeListener('window:state-changed', handler);
+    },
+    onWindowMaximized: (cb) => {
+        const handler = (_e, state) => cb(typeof state === 'object' && state !== null ? !!state.maximized : !!state);
+        ipcRenderer.on('window:state-changed', handler);
+        return () => ipcRenderer.removeListener('window:state-changed', handler);
+    },
+    onFullscreenChange: (cb) => {
+        const handler = (_e, isFs) => cb(!!isFs);
+        ipcRenderer.on('window:fullscreen-changed', handler);
+        return () => ipcRenderer.removeListener('window:fullscreen-changed', handler);
+    },
 
     // Native OS notification
     notify: (title, body) => ipcRenderer.send('notify', { title, body }),
@@ -55,4 +71,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setExportDir:     (dir) => ipcRenderer.invoke('app:set-export-dir', dir),
     openExportFolder: () => ipcRenderer.invoke('app:open-export-folder'),
     saveExport:       (opts) => ipcRenderer.invoke('app:save-export', opts),
+
+    // Desktop Widget
+    getWidgetSettings:    () => ipcRenderer.invoke('app:get-widget-settings'),
+    setWidgetSettings:    (cfg) => ipcRenderer.invoke('app:set-widget-settings', cfg),
+    sendPlaybackState:    (state) => ipcRenderer.send('player:state-update', state),
+    onWidgetState:        (cb) => ipcRenderer.on('widget:state', (_e, s) => cb(s)),
+    onWidgetConfig:       (cb) => ipcRenderer.on('widget:config', (_e, c) => cb(c)),
+    onPlayerCommand:      (cb) => ipcRenderer.on('player:command', (_e, cmd, arg) => cb(cmd, arg)),
+    widgetTogglePlay:     () => ipcRenderer.send('widget:action', 'play-pause'),
+    widgetNext:           () => ipcRenderer.send('widget:action', 'next'),
+    widgetPrev:           () => ipcRenderer.send('widget:action', 'prev'),
+    widgetRandom:         () => ipcRenderer.send('widget:action', 'random'),
+    widgetLoop:           () => ipcRenderer.send('widget:action', 'loop'),
+    widgetSeek:           (t) => ipcRenderer.send('widget:action', 'seek', t),
+    widgetRestoreMain:    () => ipcRenderer.send('widget:action', 'restore-main'),
+    widgetClose:          () => ipcRenderer.send('widget:action', 'close'),
+    widgetDragStart:      (data) => ipcRenderer.send('widget:drag-start', data),
+    widgetDragMove:       (data) => ipcRenderer.send('widget:drag-move', data),
+    widgetDragEnd:        () => ipcRenderer.send('widget:drag-end'),
 });
