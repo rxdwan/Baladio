@@ -63,7 +63,8 @@ jobs:
         run: npm test
 
       - name: Stamp build with commit SHA
-        run: node -e "require('fs').writeFileSync('public/build-info.json', JSON.stringify({ commitSha: process.env.GITHUB_SHA }) + '\n')"
+        run: | 
+          node -e "require('fs').writeFileSync('public/build-info.json', JSON.stringify({ commitSha: process.env.GITHUB_SHA }) + '\n')"
         env:
           GITHUB_SHA: ${{ github.sha }}
 
