@@ -5,13 +5,13 @@
 # Baladio
 In French, *baladeur* means a personal stereo or portable music player. `Baladio` is a combination of "baladeur" and "audio" (**bah-LAH-dee-oh**).
 
-**Local-first desktop music player with spatial 8D audio, synced lyrics, and listening analytics.**
+**Local-first desktop music player with spatial 8D audio, synced lyrics, desktop widgets, and listening analytics.**
 
 ![Electron](https://img.shields.io/badge/Electron-Desktop-47848F?logo=electron&logoColor=white)
+![React](https://img.shields.io/badge/Frontend-React-61DAFB?logo=react&logoColor=black)
 ![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)
 ![Express](https://img.shields.io/badge/Express-4.x-000000?logo=express)
 ![yt-dlp](https://img.shields.io/badge/yt--dlp-Integrated-red?logo=youtube&logoColor=white)
-![Vanilla JS](https://img.shields.io/badge/Frontend-Vanilla%20JS-f7df1e?logo=javascript&logoColor=black)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)
 
@@ -51,6 +51,7 @@ Download the latest installer for your OS from **[Releases](https://github.com/r
 git clone https://github.com/rxdwan/baladio.git
 cd baladio
 npm install
+npm run vite:build
 npm run electron
 ```
 
@@ -96,6 +97,7 @@ Baladio's **Split 8D** mode can separate vocals and instruments using [Demucs](h
 | `L` | Toggle lyrics (fullscreen view) |
 | `Q` | Toggle play queue |
 | `R` | Play random song |
+| `C` | Toggle developer console |
 | `/` | Focus search |
 | `M` | Mute / Unmute |
 | `Esc` | Go back / Close overlay |
@@ -108,6 +110,8 @@ Baladio's **Split 8D** mode can separate vocals and instruments using [Demucs](h
 ## Acknowledgements
 
 - [Electron](https://www.electronjs.org/)
+- [React](https://react.dev/) & [Vite](https://vite.dev/)
+- [Three.js](https://threejs.org/) & [Framer Motion](https://www.framer.com/motion/)
 - [Express.js](https://expressjs.com/)
 - [better-sqlite3](https://github.com/WiseLibs/better-sqlite3)
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp)

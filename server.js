@@ -305,6 +305,7 @@ const DATA_DIR           = getDefaultDataDir();
 const COVERS_DIR         = getDefaultCoversDir();
 const SONG_COVERS_DIR    = path.join(COVERS_DIR, 'songs');
 const PLAYLIST_COVERS_DIR= path.join(COVERS_DIR, 'playlists');
+const ARTIST_COVERS_DIR  = path.join(COVERS_DIR, 'artists');
 const PLAYLISTS_FILE     = path.join(DATA_DIR, 'playlists.json');
 const METADATA_FILE      = path.join(DATA_DIR, 'metadata.json');
 const HISTORY_FILE       = path.join(DATA_DIR, 'history.json');
@@ -369,7 +370,7 @@ function isPathWithin(targetPath, parentDir) {
 }
 
 // Ensure directories exist
-[SONGS_DIR, EXPORT_DIR, COVERS_DIR, SONG_COVERS_DIR, PLAYLIST_COVERS_DIR, DATA_DIR].forEach(dir => {
+[SONGS_DIR, EXPORT_DIR, COVERS_DIR, SONG_COVERS_DIR, PLAYLIST_COVERS_DIR, ARTIST_COVERS_DIR, DATA_DIR].forEach(dir => {
     if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
     }
@@ -447,7 +448,8 @@ db.exec(`
         title TEXT,
         artist TEXT,
         has_custom_cover INTEGER DEFAULT 0,
-        ignore_id3_cover INTEGER DEFAULT 0
+        ignore_id3_cover INTEGER DEFAULT 0,
+        added_at INTEGER DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS lyrics_cache (
         song_id   TEXT PRIMARY KEY,
@@ -473,6 +475,26 @@ db.exec(`
     CREATE TABLE IF NOT EXISTS app_settings (
         key   TEXT PRIMARY KEY,
         value TEXT
+    );
+    CREATE TABLE IF NOT EXISTS artists (
+        id               TEXT PRIMARY KEY,
+        name             TEXT NOT NULL,
+        norm_name        TEXT NOT NULL UNIQUE,
+        has_image        INTEGER DEFAULT 0,
+        image_updated_at INTEGER DEFAULT 0,
+        created_at       INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS song_artists (
+        song_id   TEXT NOT NULL,
+        artist_id TEXT NOT NULL,
+        position  INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (song_id, artist_id)
+    );
+    CREATE TABLE IF NOT EXISTS lyrics_not_found (
+        song_id     TEXT PRIMARY KEY,
+        title_norm  TEXT NOT NULL,
+        artist_norm TEXT NOT NULL,
+        checked_at  INTEGER NOT NULL
     );
 `);
 
@@ -514,6 +536,11 @@ try {
 try { db.exec('ALTER TABLE metadata ADD COLUMN lufs_offset REAL'); } catch(e) { /* already exists */ }
 try { db.exec("ALTER TABLE metadata ADD COLUMN cover_source TEXT DEFAULT NULL"); } catch(e) { /* already exists */ }
 try { db.exec('ALTER TABLE metadata ADD COLUMN cover_reverted INTEGER DEFAULT 0'); } catch(e) { /* already exists */ }
+try { db.exec('ALTER TABLE metadata ADD COLUMN added_at INTEGER DEFAULT 0'); } catch(e) { /* already exists */ }
+try { db.exec('ALTER TABLE history ADD COLUMN album TEXT'); } catch(e) { /* already exists */ }
+try { db.exec('ALTER TABLE history ADD COLUMN genre TEXT'); } catch(e) { /* already exists */ }
+try { db.exec('ALTER TABLE history ADD COLUMN duration_listened REAL'); } catch(e) { /* already exists */ }
+try { db.exec('ALTER TABLE history ADD COLUMN skipped INTEGER DEFAULT 0'); } catch(e) { /* already exists */ }
 
 // One-time migration of any existing offsets from metadata to permanent audio_normalization table
 try {
@@ -618,6 +645,100 @@ function savePlaylistsData(playlists) {
     })();
 }
 
+function normalizeArtistKey(name) {
+    return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function splitLegacyArtists(raw) {
+    if (!raw || typeof raw !== 'string') return [];
+    const trimmed = raw.trim();
+    if (!trimmed || /^(?:unknown|unknown artist|null|none|n\/a|-+)$/i.test(trimmed)) return [];
+    // Preserve ", The Creator" style commas; split explicit collaborations
+    return trimmed
+        .split(/\s*(?:,\s*(?!the\b)|&|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*/i)
+        .map(s => s.trim())
+        .filter(s => s && !/^(?:unknown|unknown artist|null|none|n\/a|-+)$/i.test(s));
+}
+
+function upsertArtistInBank(name) {
+    const clean = String(name || '').trim().replace(/\s+/g, ' ');
+    if (!clean) return null;
+    const norm = normalizeArtistKey(clean);
+    const existing = db.prepare('SELECT * FROM artists WHERE norm_name = ?').get(norm);
+    if (existing) return existing;
+
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    db.prepare(`
+        INSERT INTO artists (id, name, norm_name, has_image, image_updated_at, created_at)
+        VALUES (?, ?, ?, 0, 0, ?)
+    `).run(id, clean, norm, now);
+    return { id, name: clean, norm_name: norm, has_image: 0, image_updated_at: 0, created_at: now };
+}
+
+function syncSongArtistsInBank(songId, artistsInput) {
+    if (!songId) return [];
+    const seen = new Set();
+    const resolved = [];
+    for (const entry of artistsInput) {
+        const rawName = typeof entry === 'string' ? entry : entry?.name;
+        const rawId = typeof entry === 'object' && entry?.id && UUID_RE.test(entry.id) ? entry.id : null;
+        if (!rawName || !String(rawName).trim()) continue;
+        const cleanName = String(rawName).trim().replace(/\s+/g, ' ');
+
+        let row = rawId ? db.prepare('SELECT * FROM artists WHERE id = ?').get(rawId) : null;
+        if (!row) row = upsertArtistInBank(cleanName);
+        else if (row.name !== cleanName && normalizeArtistKey(cleanName) === row.norm_name) {
+            db.prepare('UPDATE artists SET name = ? WHERE id = ?').run(cleanName, row.id);
+            row.name = cleanName;
+        }
+        if (!row || seen.has(row.id)) continue;
+        seen.add(row.id);
+        resolved.push(row);
+    }
+
+    const delStmt = db.prepare('DELETE FROM song_artists WHERE song_id = ?');
+    const insStmt = db.prepare('INSERT INTO song_artists (song_id, artist_id, position) VALUES (?, ?, ?)');
+    db.transaction(() => {
+        delStmt.run(songId);
+        resolved.forEach((a, idx) => insStmt.run(songId, a.id, idx));
+    })();
+
+    return resolved.map((a) => ({
+        id: a.id,
+        name: a.name,
+        hasImage: Boolean(a.has_image),
+        imageUpdatedAt: a.image_updated_at || 0,
+    }));
+}
+
+function backfillArtistsBankFromMetadata() {
+    try {
+        const existingLinks = new Set(
+            db.prepare('SELECT DISTINCT song_id FROM song_artists').all().map(r => r.song_id)
+        );
+        const rows = db.prepare('SELECT song_id, artist FROM metadata').all();
+        db.transaction(() => {
+            for (const row of rows) {
+                if (!row.song_id || existingLinks.has(row.song_id)) continue;
+                const names = splitLegacyArtists(row.artist);
+                if (names.length === 0) continue;
+                names.forEach((n, idx) => {
+                    const art = upsertArtistInBank(n);
+                    if (art) {
+                        db.prepare('INSERT OR IGNORE INTO song_artists (song_id, artist_id, position) VALUES (?, ?, ?)')
+                            .run(row.song_id, art.id, idx);
+                    }
+                });
+            }
+        })();
+    } catch (e) {
+        console.warn('[Artists] Backfill warning:', e.message);
+    }
+}
+
+backfillArtistsBankFromMetadata();
+
 function getMetadataData() {
     const rows = db.prepare('SELECT * FROM metadata').all();
     const map = {};
@@ -629,7 +750,8 @@ function getMetadataData() {
             hasCustomCover: !!row.has_custom_cover,
             ignoreID3Cover: !!row.ignore_id3_cover,
             coverSource: row.cover_source || null,
-            coverReverted: !!row.cover_reverted
+            coverReverted: !!row.cover_reverted,
+            addedAt: Number(row.added_at) || 0
         };
     }
     return map;
@@ -638,8 +760,8 @@ function getMetadataData() {
 
 function saveMetadataData(data) {
     const stmt = db.prepare(`
-        INSERT INTO metadata (song_id, filename, title, artist, has_custom_cover, ignore_id3_cover, cover_source, cover_reverted)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO metadata (song_id, filename, title, artist, has_custom_cover, ignore_id3_cover, cover_source, cover_reverted, added_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(song_id) DO UPDATE SET
             filename = excluded.filename,
             title = excluded.title,
@@ -647,11 +769,22 @@ function saveMetadataData(data) {
             has_custom_cover = excluded.has_custom_cover,
             ignore_id3_cover = excluded.ignore_id3_cover,
             cover_source = excluded.cover_source,
-            cover_reverted = excluded.cover_reverted
+            cover_reverted = excluded.cover_reverted,
+            added_at = excluded.added_at
     `);
     db.transaction(() => {
         for (const [uuid, entry] of Object.entries(data)) {
-            stmt.run(uuid, entry.filename, entry.title, entry.artist, entry.hasCustomCover ? 1 : 0, entry.ignoreID3Cover ? 1 : 0, entry.coverSource || null, entry.coverReverted ? 1 : 0);
+            stmt.run(
+                uuid,
+                entry.filename,
+                entry.title,
+                entry.artist,
+                entry.hasCustomCover ? 1 : 0,
+                entry.ignoreID3Cover ? 1 : 0,
+                entry.coverSource || null,
+                entry.coverReverted ? 1 : 0,
+                Number(entry.addedAt) || 0
+            );
         }
     })();
 }
@@ -667,8 +800,40 @@ function buildFilenameToUuid(metadataData) {
     return map;
 }
 
+// Serve React build as the main app & widget — dist/index.html and dist/widget.html
+// Must be registered BEFORE express.static so '/' serves dist/index.html instead of public/index.html
+const REACT_DIST_INDEX = path.join(__dirname, 'public', 'dist', 'index.html');
+const REACT_DIST_WIDGET = path.join(__dirname, 'public', 'dist', 'widget.html');
+if (fs.existsSync(REACT_DIST_INDEX)) {
+    app.get(['/', '/index.html'], (req, res) => res.sendFile(REACT_DIST_INDEX));
+}
+if (fs.existsSync(REACT_DIST_WIDGET)) {
+    app.get(['/widgets/widget.html', '/widget.html'], (req, res) => res.sendFile(REACT_DIST_WIDGET));
+}
+
 app.use(express.static(path.join(__dirname, 'public')));
-app.get('/widget.html', (req, res) => res.redirect('/widgets/widget.html'));
+
+const artistStorage = multer.diskStorage({
+    destination: (req, file, cb) => {
+        if (!fs.existsSync(ARTIST_COVERS_DIR)) {
+            try { fs.mkdirSync(ARTIST_COVERS_DIR, { recursive: true }); } catch (e) {}
+        }
+        cb(null, ARTIST_COVERS_DIR);
+    },
+    filename: (req, file, cb) => {
+        const artistId = req.params.id;
+        if (!artistId || !UUID_RE.test(artistId)) return cb(new Error('Invalid artist ID: UUID required'));
+        cb(null, `${artistId}.jpg`);
+    }
+});
+const artistUpload = multer({
+    storage: artistStorage,
+    limits: { fileSize: 10 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+        if (file.mimetype && file.mimetype.startsWith('image/')) cb(null, true);
+        else cb(new Error('Only image files are permitted'));
+    }
+});
 
 // Configure Multer for cover uploads - strictly validates song UUID and MIME type
 const storage = multer.diskStorage({
@@ -817,6 +982,31 @@ app.get('/api/library', async (req, res) => {
         });
         const metadataData = getMetadataData();
         const filenameToUuid = buildFilenameToUuid(metadataData);
+        const lyricsMap = new Map();
+        try {
+            const lRows = db.prepare('SELECT song_id, synced, source FROM lyrics_cache').all();
+            for (const lr of lRows) {
+                lyricsMap.set(lr.song_id, { synced: Boolean(lr.synced), source: lr.source || null });
+            }
+        } catch {}
+        const songArtistsMap = new Map();
+        try {
+            const saRows = db.prepare(`
+                SELECT sa.song_id, a.id, a.name, a.has_image, a.image_updated_at
+                FROM song_artists sa
+                JOIN artists a ON a.id = sa.artist_id
+                ORDER BY sa.song_id, sa.position ASC
+            `).all();
+            for (const sar of saRows) {
+                if (!songArtistsMap.has(sar.song_id)) songArtistsMap.set(sar.song_id, []);
+                songArtistsMap.get(sar.song_id).push({
+                    id: sar.id,
+                    name: sar.name,
+                    hasImage: Boolean(sar.has_image),
+                    imageUpdatedAt: sar.image_updated_at || 0,
+                });
+            }
+        } catch {}
         const results = [];
 
         for (const file of musicFiles) {
@@ -826,6 +1016,9 @@ app.get('/api/library', async (req, res) => {
 
             let title = file.replace(/\.[^/.]+$/, "");
             let artist = 'Unknown Artist';
+            let album = '';
+            let genre = '';
+            let releaseYear = null;
             let duration = 0;
             let hasID3Cover = false;
             let _lufsOffsetFromTag = null;
@@ -834,6 +1027,17 @@ app.get('/api/library', async (req, res) => {
                 const metadata = await mm.parseFile(filePath);
                 title = metadata.common.title || title;
                 artist = metadata.common.artist || 'Unknown Artist';
+                album = metadata.common.album || '';
+                genre = Array.isArray(metadata.common.genre) && metadata.common.genre[0]
+                    ? String(metadata.common.genre[0])
+                    : '';
+                const rawYear = metadata.common.year || metadata.common.originalyear;
+                if (typeof rawYear === 'number' && rawYear >= 1900 && rawYear <= 2099) {
+                    releaseYear = rawYear;
+                } else if (metadata.common.date || metadata.common.originaldate) {
+                    const yMatch = String(metadata.common.date || metadata.common.originaldate).match(/(19\d{2}|20\d{2})/);
+                    if (yMatch) releaseYear = parseInt(yMatch[1], 10);
+                }
                 duration = metadata.format.duration || 0;
                 if (metadata.common.picture && metadata.common.picture.length > 0) {
                     hasID3Cover = true;
@@ -850,10 +1054,16 @@ app.get('/api/library', async (req, res) => {
             // Look up or create UUID for this file
             let uuid = filenameToUuid[file];
             if (!uuid) {
-                // New file added after migration - assign UUID on-the-fly
+                // New file downloaded or moved into SONGS_DIR - assign UUID & stamp addedAt for 24h "NEW" badge
                 uuid = crypto.randomUUID();
-                metadataData[uuid] = { filename: file };
+                metadataData[uuid] = { filename: file, addedAt: Date.now() };
                 saveMetadataData(metadataData);
+
+    const nextTitleNorm = String(metadataData[id].title || '').trim().toLowerCase();
+    const nextArtistNorm = String(metadataData[id].artist || '').trim().toLowerCase();
+    if (nextTitleNorm !== prevTitleNorm || nextArtistNorm !== prevArtistNorm) {
+        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(id); } catch {}
+    }
                 filenameToUuid[file] = uuid;
                 console.log(`[library] Auto-assigned UUID ${uuid} to new file: ${file}`);
             }
@@ -863,6 +1073,17 @@ app.get('/api/library', async (req, res) => {
             if (songMeta.title) title = songMeta.title;
             if (songMeta.artist) artist = songMeta.artist;
             if (songMeta.ignoreID3Cover) ignoreID3Cover = true;
+
+            let linkedArtists = songArtistsMap.get(uuid) || [];
+            if (linkedArtists.length === 0 && artist && !/^(?:unknown|unknown artist)$/i.test(artist.trim())) {
+                const seedNames = splitLegacyArtists(artist);
+                if (seedNames.length > 0) {
+                    linkedArtists = syncSongArtistsInBank(uuid, seedNames);
+                }
+            }
+            if (linkedArtists.length > 0) {
+                artist = linkedArtists.map((a) => a.name).join(', ');
+            }
 
             // Resolve lufsOffset:
             // 1. Check persistent SQLite audio_normalization table (survives restarts, 100% durable)
@@ -894,12 +1115,20 @@ app.get('/api/library', async (req, res) => {
             const hasCustomCover = fs.existsSync(userCoverPath);
             const hasItunesCover = fs.existsSync(itunesCoverPath);
             const hasAnyCover = hasCustomCover || hasItunesCover || (hasID3Cover && !ignoreID3Cover) || (ext === 'mp4' && !ignoreID3Cover);
+            const lyrInfo = lyricsMap.get(uuid) || null;
+
+            const addedAt = Number(songMeta.addedAt) || 0;
+            const isNew = addedAt > 0 && (Date.now() - addedAt) < (24 * 60 * 60 * 1000);
 
             results.push({
                 id: uuid,
                 filename: file,
                 title,
                 artist,
+                artists: linkedArtists,
+                album,
+                genre,
+                releaseYear,
                 duration,
                 type: ext,
                 hasCustomCover,
@@ -908,8 +1137,13 @@ app.get('/api/library', async (req, res) => {
                 hasAnyCover,
                 coverSource: songMeta.coverSource || null,
                 coverReverted: songMeta.coverReverted || false,
+                hasLyrics: Boolean(lyrInfo),
+                lyricsSynced: Boolean(lyrInfo?.synced),
+                lyricsSource: lyrInfo?.source || null,
                 lufsOffset,
-                size: stats.size
+                size: stats.size,
+                addedAt,
+                isNew
             });
         }
         res.json(results);
@@ -990,9 +1224,25 @@ function resolveBuiltInDefaultCover() {
 const BUNDLED_DEFAULT_COVER = resolveBuiltInDefaultCover();
 
 // Helper: send default cover image
-function sendDefaultCover(res) {
-    res.set('Cache-Control', 'no-cache, must-revalidate');
-    res.set('Pragma', 'no-cache');
+const coverMemoryCache = new Map();
+const MAX_COVER_MEMORY_ENTRIES = 200;
+
+function setCoverMemoryCache(key, entry) {
+    if (coverMemoryCache.has(key)) coverMemoryCache.delete(key);
+    coverMemoryCache.set(key, entry);
+    if (coverMemoryCache.size > MAX_COVER_MEMORY_ENTRIES) {
+        const oldestKey = coverMemoryCache.keys().next().value;
+        coverMemoryCache.delete(oldestKey);
+    }
+}
+
+function sendDefaultCover(res, cacheable = false) {
+    if (cacheable) {
+        res.set('Cache-Control', 'public, max-age=3600');
+    } else {
+        res.set('Cache-Control', 'no-cache, must-revalidate');
+        res.set('Pragma', 'no-cache');
+    }
 
     // 1. User-uploaded custom default cover (in AppData covers dir)
     const customDefaultCover = path.join(COVERS_DIR, 'custom_default_cover.jpg');
@@ -1057,61 +1307,88 @@ app.delete('/api/default-cover', (req, res) => {
 // GET /api/cover/:id - :id validated against alphanumeric identifier
 app.get('/api/cover/:id', async (req, res) => {
     const id = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    if (!id) return sendDefaultCover(res);
+    const cacheableDefault = Boolean(req.query.dcv || req.query.t) && req.query.source !== 'id3';
+    if (!id) return sendDefaultCover(res, cacheableDefault);
 
     const onlineOnly = req.query.onlineOnly === '1';
     const sourceOnly = req.query.source; // 'id3', etc.
+    const cacheHeader = sourceOnly === 'id3' ? 'no-cache, must-revalidate' : 'public, max-age=86400';
 
     const userCoverPath = path.join(SONG_COVERS_DIR, `${id}.jpg`);
     const itunesCoverPath = path.join(SONG_COVERS_DIR, `${id}_itunes.jpg`);
 
     if (onlineOnly) {
-        if (fs.existsSync(itunesCoverPath)) return res.sendFile(itunesCoverPath);
-        return sendDefaultCover(res);
+        if (fs.existsSync(itunesCoverPath)) {
+            res.set('Cache-Control', cacheHeader);
+            return res.sendFile(itunesCoverPath);
+        }
+        return sendDefaultCover(res, cacheableDefault);
     }
 
     // Normal flow: custom user cover > itunes cover > ID3 tag > default
     // If source=id3 is specified, bypass disk covers (user and itunes) to preview the raw embedded/default cover
     if (sourceOnly !== 'id3') {
         // 1. Check custom user cover
-        if (fs.existsSync(userCoverPath)) return res.sendFile(userCoverPath);
+        if (fs.existsSync(userCoverPath)) {
+            res.set('Cache-Control', cacheHeader);
+            return res.sendFile(userCoverPath);
+        }
         
         // 2. Check iTunes cover
-        if (fs.existsSync(itunesCoverPath)) return res.sendFile(itunesCoverPath);
+        if (fs.existsSync(itunesCoverPath)) {
+            res.set('Cache-Control', cacheHeader);
+            return res.sendFile(itunesCoverPath);
+        }
     }
 
     // 3. Look up filename from metadata
     const metadataData = getMetadataData();
     const songMeta = metadataData[id];
     if (!songMeta || !songMeta.filename) {
-        return sendDefaultCover(res);
+        return sendDefaultCover(res, cacheableDefault);
     }
     const safeFilename = path.basename(songMeta.filename);
 
     if (songMeta.ignoreID3Cover && sourceOnly !== 'id3') {
-        return sendDefaultCover(res);
+        return sendDefaultCover(res, cacheableDefault);
     }
 
     const filePath = path.resolve(SONGS_DIR, safeFilename);
-    if (!isPathWithin(filePath, SONGS_DIR) || !fs.existsSync(filePath)) {
-        return sendDefaultCover(res);
+    let fileStat = null;
+    try {
+        if (isPathWithin(filePath, SONGS_DIR)) {
+            fileStat = fs.statSync(filePath);
+        }
+    } catch {}
+    if (!fileStat) {
+        return sendDefaultCover(res, cacheableDefault);
+    }
+
+    const cacheKey = `${id}:${fileStat.mtimeMs}`;
+    const cachedCover = coverMemoryCache.get(cacheKey);
+    if (cachedCover) {
+        res.set('Cache-Control', cacheHeader);
+        res.set('Content-Type', cachedCover.format);
+        return res.send(cachedCover.data);
     }
 
     // 3. Try embedded cover from MP3 ID3 tags
     if (safeFilename.toLowerCase().endsWith('.mp3')) {
         try {
-            const metadata = await mm.parseFile(filePath);
+            const metadata = await mm.parseFile(filePath, { skipPostHeaders: true });
             if (metadata.common.picture && metadata.common.picture.length > 0) {
                 const picture = metadata.common.picture[0];
-                res.set('Content-Type', picture.format);
+                const format = picture.format || 'image/jpeg';
+                setCoverMemoryCache(cacheKey, { format, data: picture.data });
+                res.set('Cache-Control', cacheHeader);
+                res.set('Content-Type', format);
                 return res.send(picture.data);
             }
         } catch (err) {}
-        return sendDefaultCover(res);
+        return sendDefaultCover(res, cacheableDefault);
     } else if (safeFilename.toLowerCase().endsWith('.mp4')) {
         // Extract first frame using ffmpeg
-        res.set('Content-Type', 'image/jpeg');
-        const tempName = `${id}_temp.jpg`;
+        const tempName = `${id}_temp_${Date.now()}.jpg`;
         const command = ffmpeg(filePath)
             .screenshots({
                 timestamps: [0],
@@ -1123,20 +1400,25 @@ app.get('/api/cover/:id', async (req, res) => {
         command.on('end', () => {
             const tempCover = path.join(SONG_COVERS_DIR, tempName);
             if (fs.existsSync(tempCover)) {
-                res.sendFile(tempCover, {}, (err) => {
+                fs.readFile(tempCover, (err, buf) => {
                     fs.unlink(tempCover, () => {});
+                    if (err || !buf) return sendDefaultCover(res, cacheableDefault);
+                    setCoverMemoryCache(cacheKey, { format: 'image/jpeg', data: buf });
+                    res.set('Cache-Control', cacheHeader);
+                    res.set('Content-Type', 'image/jpeg');
+                    return res.send(buf);
                 });
             } else {
-                sendDefaultCover(res);
+                sendDefaultCover(res, cacheableDefault);
             }
         });
         command.on('error', () => {
-            sendDefaultCover(res);
+            sendDefaultCover(res, cacheableDefault);
         });
         return;
     }
 
-    sendDefaultCover(res);
+    sendDefaultCover(res, cacheableDefault);
 });
 
 // GET /api/settings/songs-folder
@@ -1278,17 +1560,120 @@ app.get('/api/exports/file/:filename', (req, res) => {
     res.download(filePath, filename);
 });
 
+// ── Artist Information Bank API ──────────────────────────────────────────────
+// GET /api/artists?q=<search>
+app.get('/api/artists', (req, res) => {
+    try {
+        const q = String(req.query.q || '').trim().toLowerCase();
+        const rows = db.prepare(`
+            SELECT a.id, a.name, a.has_image, a.image_updated_at, a.created_at,
+                   COUNT(sa.song_id) AS song_count
+            FROM artists a
+            LEFT JOIN song_artists sa ON sa.artist_id = a.id
+            GROUP BY a.id
+            ORDER BY song_count DESC, a.has_image DESC, a.name COLLATE NOCASE ASC
+        `).all();
+        const filtered = q
+            ? rows.filter((r) => r.name.toLowerCase().includes(q))
+            : rows;
+        res.json(filtered.map((r) => ({
+            id: r.id,
+            name: r.name,
+            hasImage: Boolean(r.has_image),
+            imageUpdatedAt: r.image_updated_at || 0,
+            songCount: r.song_count || 0,
+        })));
+    } catch (e) {
+        console.error('[Artists] list error:', e.message);
+        res.status(500).json({ error: 'Failed to load artists' });
+    }
+});
+
+// POST /api/artists { name }
+app.post('/api/artists', (req, res) => {
+    const clean = String(req.body?.name || '').trim().replace(/\s+/g, ' ');
+    if (!clean) return res.status(400).json({ error: 'Artist name is required' });
+    try {
+        const row = upsertArtistInBank(clean);
+        res.json({
+            id: row.id,
+            name: row.name,
+            hasImage: Boolean(row.has_image),
+            imageUpdatedAt: row.image_updated_at || 0,
+        });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// POST /api/artists/:id/image
+app.post('/api/artists/:id/image', artistUpload.single('image'), (req, res) => {
+    const artistId = req.params.id;
+    if (!UUID_RE.test(artistId || '')) return res.status(400).json({ error: 'Invalid artist ID' });
+    if (!req.file) return res.status(400).json({ error: 'No image file uploaded' });
+    if (!isValidImageFile(req.file.path)) {
+        try { fs.unlinkSync(req.file.path); } catch {}
+        return res.status(400).json({ error: 'Uploaded file is not a valid image' });
+    }
+    const now = Date.now();
+    db.prepare('UPDATE artists SET has_image = 1, image_updated_at = ? WHERE id = ?').run(now, artistId);
+    res.json({ success: true, id: artistId, hasImage: true, imageUpdatedAt: now });
+});
+
+// DELETE /api/artists/:id/image
+app.delete('/api/artists/:id/image', (req, res) => {
+    const artistId = req.params.id;
+    if (!UUID_RE.test(artistId || '')) return res.status(400).json({ error: 'Invalid artist ID' });
+    const imgPath = path.join(ARTIST_COVERS_DIR, `${artistId}.jpg`);
+    if (fs.existsSync(imgPath)) {
+        try { fs.unlinkSync(imgPath); } catch {}
+    }
+    const now = Date.now();
+    db.prepare('UPDATE artists SET has_image = 0, image_updated_at = ? WHERE id = ?').run(now, artistId);
+    res.json({ success: true, id: artistId, hasImage: false, imageUpdatedAt: now });
+});
+
+// GET /api/artist-image/:id
+app.get('/api/artist-image/:id', (req, res) => {
+    const artistId = String(req.params.id || '');
+    if (!UUID_RE.test(artistId)) return res.status(400).send('Invalid artist ID');
+    const imgPath = path.join(ARTIST_COVERS_DIR, `${artistId}.jpg`);
+    if (!isPathWithin(imgPath, ARTIST_COVERS_DIR) || !fs.existsSync(imgPath)) {
+        return res.status(404).send('Artist image not found');
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(imgPath);
+});
+
 // POST /api/save-settings - accepts `id` (UUID) instead of `filename`
 app.post('/api/save-settings', (req, res) => {
-    const { id, newTitle, newArtist, clearCoverReverted } = req.body;
+    const { id, newTitle, newArtist, newArtists, clearCoverReverted } = req.body;
     if (!id) return res.status(400).send('Song id is required');
 
     const metadataData = getMetadataData();
+    const prevTitleNorm = String(metadataData[id]?.title || '').trim().toLowerCase();
+    const prevArtistNorm = String(metadataData[id]?.artist || '').trim().toLowerCase();
     metadataData[id] = metadataData[id] || {};
+
+    let resolvedArtists = null;
+    let effectiveArtistString = newArtist;
+
+    if (Array.isArray(newArtists)) {
+        resolvedArtists = syncSongArtistsInBank(id, newArtists);
+        effectiveArtistString = resolvedArtists.length > 0
+            ? resolvedArtists.map((a) => a.name).join(', ')
+            : 'Unknown Artist';
+    } else if (newArtist !== undefined) {
+        const split = splitLegacyArtists(newArtist);
+        resolvedArtists = syncSongArtistsInBank(id, split);
+        effectiveArtistString = resolvedArtists.length > 0
+            ? resolvedArtists.map((a) => a.name).join(', ')
+            : (String(newArtist).trim() || 'Unknown Artist');
+    }
 
     // Only update title/artist if they were actually sent
     if (newTitle !== undefined) metadataData[id].title = newTitle;
-    if (newArtist !== undefined) metadataData[id].artist = newArtist;
+    if (effectiveArtistString !== undefined) metadataData[id].artist = effectiveArtistString;
 
     // Allow clearing the coverReverted flag so auto-fetch can run again
     if (clearCoverReverted) {
@@ -1297,20 +1682,26 @@ app.post('/api/save-settings', (req, res) => {
 
     saveMetadataData(metadataData);
 
+    const nextTitleNorm = String(metadataData[id].title || '').trim().toLowerCase();
+    const nextArtistNorm = String(metadataData[id].artist || '').trim().toLowerCase();
+    if (nextTitleNorm !== prevTitleNorm || nextArtistNorm !== prevArtistNorm) {
+        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(id); } catch {}
+    }
+
     const filename = metadataData[id].filename;
-    if (filename && (newTitle !== undefined || newArtist !== undefined)) {
+    if (filename && (newTitle !== undefined || effectiveArtistString !== undefined)) {
         const filePath = path.join(SONGS_DIR, filename);
         if (fs.existsSync(filePath)) {
             if (filename.toLowerCase().endsWith('.mp3')) {
                 const tags = {};
                 if (newTitle !== undefined) tags.title = newTitle;
-                if (newArtist !== undefined) tags.artist = newArtist;
+                if (effectiveArtistString !== undefined) tags.artist = effectiveArtistString;
                 NodeID3.update(tags, filePath);
             }
         }
     }
 
-    res.json({ success: true });
+    res.json({ success: true, artist: metadataData[id].artist, artists: resolvedArtists });
 });
 
 // POST /api/upload-cover - body now sends `id` (UUID)
@@ -1329,6 +1720,12 @@ app.post('/api/upload-cover', upload.single('cover'), (req, res) => {
     metadataData[songId].ignoreID3Cover = false;
     metadataData[songId].coverSource = 'user';
     saveMetadataData(metadataData);
+
+    const nextTitleNorm = String(metadataData[id].title || '').trim().toLowerCase();
+    const nextArtistNorm = String(metadataData[id].artist || '').trim().toLowerCase();
+    if (nextTitleNorm !== prevTitleNorm || nextArtistNorm !== prevArtistNorm) {
+        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(id); } catch {}
+    }
 
     // Burn cover art into the MP3's ID3 APIC tag so it's embedded in the file itself
     try {
@@ -1366,11 +1763,19 @@ app.delete('/api/cover/:id', (req, res) => {
         fs.unlinkSync(userCoverPath);
     }
     const metadataData = getMetadataData();
+    const prevTitleNorm = String(metadataData[id]?.title || '').trim().toLowerCase();
+    const prevArtistNorm = String(metadataData[id]?.artist || '').trim().toLowerCase();
     metadataData[id] = metadataData[id] || {};
     metadataData[id].hasCustomCover = false;
     metadataData[id].ignoreID3Cover = true;
     metadataData[id].coverSource = null;
     saveMetadataData(metadataData);
+
+    const nextTitleNorm = String(metadataData[id].title || '').trim().toLowerCase();
+    const nextArtistNorm = String(metadataData[id].artist || '').trim().toLowerCase();
+    if (nextTitleNorm !== prevTitleNorm || nextArtistNorm !== prevArtistNorm) {
+        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(id); } catch {}
+    }
     res.json({ success: true });
 });
 
@@ -1390,6 +1795,12 @@ app.delete('/api/itunes-cover/:id', (req, res) => {
     metadataData[id].coverSource = null;
     metadataData[id].coverReverted = true;
     saveMetadataData(metadataData);
+
+    const nextTitleNorm = String(metadataData[id].title || '').trim().toLowerCase();
+    const nextArtistNorm = String(metadataData[id].artist || '').trim().toLowerCase();
+    if (nextTitleNorm !== prevTitleNorm || nextArtistNorm !== prevArtistNorm) {
+        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(id); } catch {}
+    }
 
     res.json({ success: true });
 });
@@ -1578,6 +1989,12 @@ app.post('/api/rename-file', async (req, res) => {
     metadataData[id].filename = newFilename;
     saveMetadataData(metadataData);
 
+    const nextTitleNorm = String(metadataData[id].title || '').trim().toLowerCase();
+    const nextArtistNorm = String(metadataData[id].artist || '').trim().toLowerCase();
+    if (nextTitleNorm !== prevTitleNorm || nextArtistNorm !== prevArtistNorm) {
+        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(id); } catch {}
+    }
+
     // Playlists store UUIDs now - no update needed!
 
     // History entries use UUID - no update needed!
@@ -1594,6 +2011,7 @@ app.get('/api/history', (req, res) => {
                COALESCE(m.filename, h.filename) as current_filename
         FROM history h
         LEFT JOIN metadata m ON h.song_id = m.song_id
+        WHERE COALESCE(h.skipped, 0) = 0
         ORDER BY h.played_at DESC 
         LIMIT 50
     `).all();
@@ -1602,7 +2020,11 @@ app.get('/api/history', (req, res) => {
         filename: r.current_filename,
         title: r.current_title,
         artist: r.current_artist,
+        album: r.album || '',
+        genre: r.genre || '',
         duration: r.duration,
+        durationListened: r.duration_listened ?? null,
+        skipped: Boolean(r.skipped),
         playedAt: r.played_at,
         hour: r.hour,
         dayOfWeek: r.day_of_week,
@@ -1612,15 +2034,68 @@ app.get('/api/history', (req, res) => {
     })));
 });
 
+// GET /api/recap - full local playback rows for Year Recap aggregation (up to all 5000 stored rows)
+app.get('/api/recap', (req, res) => {
+    try {
+        const rows = db.prepare(`
+            SELECT h.*,
+                   COALESCE(m.title, h.title) as current_title,
+                   COALESCE(m.artist, h.artist) as current_artist,
+                   COALESCE(m.filename, h.filename) as current_filename
+            FROM history h
+            LEFT JOIN metadata m ON h.song_id = m.song_id
+            ORDER BY h.played_at ASC
+        `).all();
+        res.json({
+            plays: rows.map(r => ({
+                songId: r.song_id,
+                filename: r.current_filename,
+                title: r.current_title,
+                artist: r.current_artist,
+                album: r.album || '',
+                genre: r.genre || '',
+                duration: r.duration || 0,
+                durationListened: r.duration_listened ?? null,
+                skipped: Boolean(r.skipped),
+                playedAt: r.played_at,
+                hour: r.hour,
+                dayOfWeek: r.day_of_week,
+                weekNum: r.week_num,
+                month: r.month,
+                year: r.year,
+            })),
+        });
+    } catch (e) {
+        console.error('[Recap] history read error:', e.message);
+        res.status(500).json({ error: 'Failed to load recap history' });
+    }
+});
+
 // POST /api/history - append one entry
 app.post('/api/history', (req, res) => {
     const entry = req.body;
     if (!entry || !entry.id) return res.status(400).json({ error: 'entry with id required' });
     
-    const insertHist = db.prepare('INSERT INTO history (song_id, filename, title, artist, duration, played_at, hour, day_of_week, week_num, month, year) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const insertHist = db.prepare('INSERT INTO history (song_id, filename, title, artist, album, genre, duration, duration_listened, skipped, played_at, hour, day_of_week, week_num, month, year) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     
     db.transaction(() => {
-        insertHist.run(entry.id, entry.filename || null, entry.title || null, entry.artist || null, entry.duration || 0, entry.playedAt, entry.hour, entry.dayOfWeek, entry.weekNum, entry.month, entry.year);
+        insertHist.run(
+            entry.id,
+            entry.filename || null,
+            entry.title || null,
+            entry.artist || null,
+            entry.album || null,
+            entry.genre || null,
+            entry.duration || 0,
+            entry.durationListened !== undefined && entry.durationListened !== null ? Number(entry.durationListened) : null,
+            entry.skipped ? 1 : 0,
+            entry.playedAt,
+            entry.hour,
+            entry.dayOfWeek,
+            entry.weekNum,
+            entry.month,
+            entry.year
+        );
     })();
     
     // limit history to 5000
@@ -1634,10 +2109,390 @@ app.post('/api/history', (req, res) => {
     res.json({ success: true });
 });
 
+// Gamified Duolingo-style Streak, XP & Freeze Engine (100% local SQLite)
+const STREAK_MILESTONES = [
+    { days: 1, title: 'First Spark', desc: 'Started a listening streak', xp: 25 },
+    { days: 3, title: '3-Day Pulse', desc: '3 consecutive days spinning tracks', xp: 50 },
+    { days: 7, title: 'Week Flame', desc: '7 days strong — earns +1 Streak Freeze', xp: 100 },
+    { days: 14, title: 'Fortnight Groove', desc: 'Two unbroken weeks of music', xp: 200 },
+    { days: 30, title: 'Obsidian Fire', desc: '30 straight days of listening', xp: 400 },
+    { days: 60, title: 'Double Moon', desc: '60-day listening ritual', xp: 750 },
+    { days: 100, title: 'Century Club', desc: '100 consecutive days on Baladio', xp: 1200 },
+    { days: 180, title: 'Half-Year Aura', desc: '180 days without dropping the beat', xp: 2000 },
+    { days: 365, title: 'Immortal Vinyl', desc: 'A full 365-day listening streak', xp: 5000 }
+];
+
+const XP_RANKS = [
+    { level: 1, minXp: 0, title: 'Crate Rookie' },
+    { level: 2, minXp: 250, title: 'Loop Seeker' },
+    { level: 3, minXp: 750, title: 'Midnight Regular' },
+    { level: 4, minXp: 1500, title: 'Wax Collector' },
+    { level: 5, minXp: 3000, title: 'Vinyl Devotee' },
+    { level: 6, minXp: 6000, title: 'Sonic Architect' },
+    { level: 7, minXp: 12000, title: 'Resonance Master' },
+    { level: 8, minXp: 25000, title: 'Audiophile Legend' }
+];
+
+function toLocalDateKey(d) {
+    const dt = d instanceof Date ? d : new Date(d);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function shiftLocalDate(baseDate, deltaDays) {
+    return new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + deltaDays, 0, 0, 0, 0);
+}
+
+function loadStreakProfile(dbConn) {
+    const defaults = {
+        dailyGoalTracks: 3,
+        freezesAvailable: 1,
+        maxFreezes: 2,
+        frozenDays: [],
+        longestStreak: 0,
+        lastFreezeAwardTier: 0,
+        lastFreezeSavedDate: null
+    };
+    try {
+        const row = dbConn.prepare("SELECT value FROM app_settings WHERE key = 'streak_profile'").get();
+        if (!row || !row.value) return defaults;
+        const parsed = JSON.parse(row.value);
+        const goal = [1, 3, 5, 10].includes(Number(parsed.dailyGoalTracks)) ? Number(parsed.dailyGoalTracks) : 3;
+        return {
+            dailyGoalTracks: goal,
+            freezesAvailable: Math.max(0, Math.min(2, Number.isFinite(Number(parsed.freezesAvailable)) ? Number(parsed.freezesAvailable) : 1)),
+            maxFreezes: 2,
+            frozenDays: Array.isArray(parsed.frozenDays) ? parsed.frozenDays.filter(Boolean).slice(-400) : [],
+            longestStreak: Math.max(0, Number(parsed.longestStreak) || 0),
+            lastFreezeAwardTier: Math.max(0, Number(parsed.lastFreezeAwardTier) || 0),
+            lastFreezeSavedDate: parsed.lastFreezeSavedDate || null
+        };
+    } catch {
+        return defaults;
+    }
+}
+
+function saveStreakProfile(dbConn, profile) {
+    dbConn.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'streak_profile',
+        JSON.stringify(profile)
+    );
+}
+
+function computeGamifiedStreakState(dbConn) {
+    const profile = loadStreakProfile(dbConn);
+    const beforeSnap = JSON.stringify(profile);
+
+    const rows = dbConn.prepare('SELECT played_at FROM history WHERE COALESCE(skipped, 0) = 0 ORDER BY played_at ASC').all();
+    const dayPlayCounts = new Map();
+    for (const r of rows) {
+        if (!r.played_at) continue;
+        const key = toLocalDateKey(r.played_at);
+        dayPlayCounts.set(key, (dayPlayCounts.get(key) || 0) + 1);
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const todayKey = toLocalDateKey(today);
+    const yesterdayDate = shiftLocalDate(today, -1);
+    const yesterdayKey = toLocalDateKey(yesterdayDate);
+    const twoDaysAgoKey = toLocalDateKey(shiftLocalDate(today, -2));
+
+    const frozenSet = new Set(profile.frozenDays);
+
+    // Auto-apply a Streak Freeze if user missed yesterday but had an active streak 2 days ago
+    if (
+        (dayPlayCounts.get(yesterdayKey) || 0) === 0 &&
+        !frozenSet.has(yesterdayKey) &&
+        ((dayPlayCounts.get(twoDaysAgoKey) || 0) > 0 || frozenSet.has(twoDaysAgoKey)) &&
+        profile.freezesAvailable > 0
+    ) {
+        frozenSet.add(yesterdayKey);
+        profile.freezesAvailable = Math.max(0, profile.freezesAvailable - 1);
+        profile.lastFreezeSavedDate = yesterdayKey;
+    }
+
+    // Count unbroken past days ending yesterday (frozen days bridge without incrementing streak count)
+    let pastStreak = 0;
+    for (let offset = -1; offset >= -3650; offset--) {
+        const key = toLocalDateKey(shiftLocalDate(today, offset));
+        const c = dayPlayCounts.get(key) || 0;
+        if (c > 0) {
+            pastStreak++;
+        } else if (frozenSet.has(key)) {
+            continue;
+        } else {
+            break;
+        }
+    }
+
+    const todayCount = dayPlayCounts.get(todayKey) || 0;
+    const currentStreak = todayCount > 0 ? pastStreak + 1 : pastStreak;
+
+    // Historical max streak across all recorded days + frozen bridges
+    let historicalMax = currentStreak;
+    const sortedKeys = Array.from(dayPlayCounts.keys()).sort();
+    if (sortedKeys.length > 0) {
+        let run = 0;
+        let prevDate = null;
+        for (const k of sortedKeys) {
+            const [yy, mm, dd] = k.split('-').map(Number);
+            const cur = new Date(yy, mm - 1, dd, 0, 0, 0, 0);
+            if (!prevDate) {
+                run = 1;
+            } else {
+                const diffDays = Math.round((cur.getTime() - prevDate.getTime()) / 86400000);
+                if (diffDays === 1) {
+                    run++;
+                } else if (diffDays === 2 && frozenSet.has(toLocalDateKey(shiftLocalDate(prevDate, 1)))) {
+                    run++;
+                } else {
+                    run = 1;
+                }
+            }
+            if (run > historicalMax) historicalMax = run;
+            prevDate = cur;
+        }
+    }
+
+    profile.longestStreak = Math.max(profile.longestStreak || 0, historicalMax, currentStreak);
+    profile.frozenDays = Array.from(frozenSet).sort().slice(-400);
+
+    // Earn +1 Streak Freeze (up to maxFreezes) on each new 7-day multiple in currentStreak
+    const currentTier = Math.floor(currentStreak / 7);
+    if (currentStreak === 0) {
+        profile.lastFreezeAwardTier = 0;
+    } else if (currentTier > (profile.lastFreezeAwardTier || 0)) {
+        const gained = currentTier - (profile.lastFreezeAwardTier || 0);
+        profile.freezesAvailable = Math.min(profile.maxFreezes, profile.freezesAvailable + gained);
+        profile.lastFreezeAwardTier = currentTier;
+    }
+
+    if (JSON.stringify(profile) !== beforeSnap) {
+        saveStreakProfile(dbConn, profile);
+    }
+
+    const dailyGoal = profile.dailyGoalTracks;
+    const dailyGoalComplete = todayCount >= dailyGoal;
+    const protectedYesterday = frozenSet.has(yesterdayKey);
+
+    let status = 'cold';
+    if (todayCount > 0) {
+        status = dailyGoalComplete ? 'blazing' : 'sparked';
+    } else if (pastStreak > 0) {
+        status = protectedYesterday ? 'frozen_at_risk' : 'at_risk';
+    }
+
+    // Build Last 7 Days calendar strip
+    const weekdayFmt = new Intl.DateTimeFormat('en-US', { weekday: 'short' });
+    const weekDays = [];
+    for (let offset = -6; offset <= 0; offset++) {
+        const dt = shiftLocalDate(today, offset);
+        const key = toLocalDateKey(dt);
+        const plays = dayPlayCounts.get(key) || 0;
+        const isFrozen = plays === 0 && frozenSet.has(key);
+        const isToday = offset === 0;
+        let dayStatus = 'missed';
+        if (plays >= dailyGoal) dayStatus = 'blazing';
+        else if (plays > 0) dayStatus = 'lit';
+        else if (isFrozen) dayStatus = 'frozen';
+        else if (isToday) dayStatus = 'pending';
+
+        weekDays.push({
+            date: key,
+            label: weekdayFmt.format(dt),
+            shortLabel: weekdayFmt.format(dt).slice(0, 2),
+            dayNum: dt.getDate(),
+            isToday,
+            plays,
+            status: dayStatus
+        });
+    }
+
+    // Build Duolingo-style 7-spot rolling week timeline (slides left after Day 7 completes)
+    const todaySlotIndex = todayCount > 0
+        ? (currentStreak > 0 ? (currentStreak - 1) % 7 : 0)
+        : (pastStreak % 7);
+    const timelineDays = [];
+    for (let slot = 0; slot < 7; slot++) {
+        const offset = slot - todaySlotIndex;
+        const dt = shiftLocalDate(today, offset);
+        const key = toLocalDateKey(dt);
+        const plays = offset <= 0 ? (dayPlayCounts.get(key) || 0) : 0;
+        const isFrozen = offset < 0 && plays === 0 && frozenSet.has(key);
+        const isToday = offset === 0;
+        const isFuture = offset > 0;
+        let slotStatus = 'upcoming';
+        if (!isFuture) {
+            if (plays > 0) slotStatus = 'lit';
+            else if (isFrozen) slotStatus = 'frozen';
+            else if (isToday) slotStatus = 'pending';
+            else slotStatus = 'missed';
+        }
+        timelineDays.push({
+            slot,
+            offset,
+            date: key,
+            shortLabel: weekdayFmt.format(dt).slice(0, 2),
+            dayNum: dt.getDate(),
+            isToday,
+            isFuture,
+            isWeekEnd: slot === 6,
+            plays,
+            status: slotStatus
+        });
+    }
+
+    const EVOLUTION_DAYS = [1, 3, 7, 14, 25, 45, 75, 115, 175, 250, 365];
+    const getFlameTierForDays = (d) => {
+        if (!d || d <= 0) return 0;
+        let tier = 0;
+        for (let i = 0; i < EVOLUTION_DAYS.length; i++) {
+            if (d >= EVOLUTION_DAYS[i]) tier = i + 1;
+        }
+        if (d > 365) {
+            tier = EVOLUTION_DAYS.length + Math.floor((d - 365) / 100);
+        }
+        return tier;
+    };
+
+    const dayInWeek = todayCount > 0
+        ? (currentStreak > 0 ? ((currentStreak - 1) % 7) + 1 : 0)
+        : (pastStreak % 7);
+    const daysRemainingInWeek = 7 - dayInWeek;
+
+    const flameStage = Math.max(1, getFlameTierForDays(currentStreak));
+    const bestFlameStage = Math.max(1, getFlameTierForDays(profile.longestStreak));
+    const willEvolveTomorrow = currentStreak > 0 && todayCount > 0 && getFlameTierForDays(currentStreak + 1) > getFlameTierForDays(currentStreak);
+    const evolvesTodayPending = todayCount === 0 && pastStreak > 0 && getFlameTierForDays(pastStreak + 1) > getFlameTierForDays(pastStreak);
+    const evolvedToday = currentStreak > 1 && todayCount > 0 && getFlameTierForDays(currentStreak) > getFlameTierForDays(currentStreak - 1);
+
+    // Optional local timing insight for Streak Calendar ("extended earlier/later than usual")
+    let timingInsight = null;
+    if (todayCount > 0 && rows.length >= 5) {
+        const firstHourByDay = new Map();
+        for (const r of rows) {
+            if (!r.played_at) continue;
+            const dKey = toLocalDateKey(r.played_at);
+            if (!firstHourByDay.has(dKey)) {
+                const dt = new Date(r.played_at);
+                firstHourByDay.set(dKey, dt.getHours() + dt.getMinutes() / 60);
+            }
+        }
+        const todayStartHour = firstHourByDay.get(todayKey);
+        const pastHours = [];
+        for (const [k, hr] of firstHourByDay.entries()) {
+            if (k !== todayKey) pastHours.push(hr);
+        }
+        if (todayStartHour !== undefined && pastHours.length >= 3) {
+            const avgHour = pastHours.reduce((a, b) => a + b, 0) / pastHours.length;
+            const diffHours = Math.round(avgHour - todayStartHour);
+            if (Math.abs(diffHours) >= 1) {
+                timingInsight = diffHours > 0
+                    ? `Today you extended your streak ${diffHours} hour${diffHours === 1 ? '' : 's'} earlier than average!`
+                    : `Today you kept your flame alive ${Math.abs(diffHours)} hour${Math.abs(diffHours) === 1 ? '' : 's'} later than usual.`;
+            }
+        }
+    }
+
+    // Compute XP & Rank Tier
+    const totalQualifiedPlays = rows.length;
+    let questDays = 0;
+    for (const c of dayPlayCounts.values()) {
+        if (c >= dailyGoal) questDays++;
+    }
+    const milestones = STREAK_MILESTONES.map((m) => ({
+        ...m,
+        unlocked: profile.longestStreak >= m.days
+    }));
+    const milestoneXp = milestones.reduce((sum, m) => sum + (m.unlocked ? m.xp : 0), 0);
+    const totalXp = totalQualifiedPlays * 10 + questDays * 20 + milestoneXp;
+
+    let rankIdx = 0;
+    for (let i = 0; i < XP_RANKS.length; i++) {
+        if (totalXp >= XP_RANKS[i].minXp) rankIdx = i;
+    }
+    const currentRank = XP_RANKS[rankIdx];
+    const nextRank = XP_RANKS[rankIdx + 1] || null;
+    const rankProgress = nextRank
+        ? Math.max(0, Math.min(1, (totalXp - currentRank.minXp) / Math.max(1, nextRank.minXp - currentRank.minXp)))
+        : 1;
+
+    const nextMilestone = milestones.find((m) => !m.unlocked) || null;
+    const daysToNextFreeze = currentStreak > 0 ? 7 - (currentStreak % 7) : 7;
+
+    return {
+        currentStreak,
+        longestStreak: profile.longestStreak,
+        todayCount,
+        todayDate: todayKey,
+        dailyGoalTracks: dailyGoal,
+        dailyGoalComplete,
+        dailyGoalProgress: Math.min(1, todayCount / Math.max(1, dailyGoal)),
+        status,
+        protectedYesterday,
+        lastFreezeSavedDate: profile.lastFreezeSavedDate,
+        freezesAvailable: profile.freezesAvailable,
+        maxFreezes: profile.maxFreezes,
+        daysToNextFreeze,
+        dayInWeek,
+        daysRemainingInWeek,
+        flameStage,
+        bestFlameStage,
+        willEvolveTomorrow,
+        evolvesTodayPending,
+        evolvedToday,
+        todaySlotIndex,
+        timingInsight,
+        xp: totalXp,
+        questDays,
+        rank: {
+            level: currentRank.level,
+            title: currentRank.title,
+            minXp: currentRank.minXp,
+            nextTitle: nextRank ? nextRank.title : null,
+            nextMinXp: nextRank ? nextRank.minXp : null,
+            progress: rankProgress
+        },
+        weekDays,
+        timelineDays,
+        playedDates: sortedKeys,
+        frozenDays: profile.frozenDays,
+        milestones,
+        nextMilestone
+    };
+}
+
 // DELETE /api/analytics/reset - clear all history
 app.delete('/api/analytics/reset', (req, res) => {
+    const prev = loadStreakProfile(db);
     db.prepare('DELETE FROM history').run();
+    saveStreakProfile(db, {
+        dailyGoalTracks: prev.dailyGoalTracks,
+        freezesAvailable: 1,
+        maxFreezes: 2,
+        frozenDays: [],
+        longestStreak: 0,
+        lastFreezeAwardTier: 0,
+        lastFreezeSavedDate: null
+    });
     res.json({ success: true });
+});
+
+// GET /api/streak - fetch detailed gamified streak state
+app.get('/api/streak', (req, res) => {
+    res.json(computeGamifiedStreakState(db));
+});
+
+// PUT /api/streak/settings - update daily goal target (1, 3, 5, or 10 tracks/day)
+app.put('/api/streak/settings', (req, res) => {
+    const goal = Number(req.body?.dailyGoalTracks);
+    if (![1, 3, 5, 10].includes(goal)) {
+        return res.status(400).json({ error: 'dailyGoalTracks must be 1, 3, 5, or 10' });
+    }
+    const profile = loadStreakProfile(db);
+    profile.dailyGoalTracks = goal;
+    saveStreakProfile(db, profile);
+    res.json(computeGamifiedStreakState(db));
 });
 
 // GET /api/analytics - fetch pre-computed stats
@@ -1646,6 +2501,7 @@ app.get('/api/analytics', (req, res) => {
     const topSong = db.prepare(`
         SELECT song_id, COUNT(*) as play_count 
         FROM history 
+        WHERE COALESCE(skipped, 0) = 0
         GROUP BY song_id 
         ORDER BY play_count DESC 
         LIMIT 1
@@ -1656,7 +2512,7 @@ app.get('/api/analytics', (req, res) => {
         SELECT m.artist, COUNT(*) as play_count 
         FROM history h
         JOIN metadata m ON h.song_id = m.song_id
-        WHERE m.artist IS NOT NULL AND m.artist != '' AND m.artist != 'Unknown Artist'
+        WHERE COALESCE(h.skipped, 0) = 0 AND m.artist IS NOT NULL AND m.artist != '' AND m.artist != 'Unknown Artist'
         GROUP BY m.artist 
         ORDER BY play_count DESC 
         LIMIT 1
@@ -1667,50 +2523,25 @@ app.get('/api/analytics', (req, res) => {
         SELECT ps.playlist_id, COUNT(h.id) as pl_plays 
         FROM playlist_songs ps 
         JOIN history h ON ps.song_id = h.song_id 
+        WHERE COALESCE(h.skipped, 0) = 0
         GROUP BY ps.playlist_id 
         ORDER BY pl_plays DESC 
         LIMIT 1
     `).get();
 
     const todayStart = new Date(); todayStart.setHours(0,0,0,0);
-    const todayCount = db.prepare('SELECT count(*) as c FROM history WHERE played_at >= ?').get(todayStart.getTime()).c;
+    const todayCount = db.prepare('SELECT count(*) as c FROM history WHERE COALESCE(skipped, 0) = 0 AND played_at >= ?').get(todayStart.getTime()).c;
     
     // Unique Artists
     const uniqueArtists = db.prepare(`
         SELECT COUNT(DISTINCT m.artist) as c 
         FROM history h
         JOIN metadata m ON h.song_id = m.song_id
-        WHERE m.artist IS NOT NULL AND m.artist != '' AND m.artist != 'Unknown Artist'
+        WHERE COALESCE(h.skipped, 0) = 0 AND m.artist IS NOT NULL AND m.artist != '' AND m.artist != 'Unknown Artist'
     `).get().c;
-    const totalPlays = db.prepare('SELECT count(*) as c FROM history').get().c;
+    const totalPlays = db.prepare('SELECT count(*) as c FROM history WHERE COALESCE(skipped, 0) = 0').get().c;
     
-    const dayMs = 86400000;
-    let streak = 0;
-    let checkDay = new Date(); checkDay.setHours(0,0,0,0);
-    const streakStmt = db.prepare('SELECT count(*) as c FROM history WHERE played_at >= ? AND played_at < ?');
-    
-    // Check today first
-    let start = checkDay.getTime();
-    let end = start + dayMs;
-    let c = streakStmt.get(start, end).c;
-    
-    if (c > 0) {
-        streak++;
-    }
-    
-    // Now keep going backward day by day
-    checkDay = new Date(start - dayMs);
-    while (true) {
-        start = checkDay.getTime();
-        end = start + dayMs;
-        c = streakStmt.get(start, end).c;
-        if (c > 0) {
-            streak++;
-            checkDay = new Date(start - dayMs);
-        } else {
-            break;
-        }
-    }
+    const streakData = computeGamifiedStreakState(db);
 
     res.json({
         topSongId: topSong ? topSong.song_id : null,
@@ -1719,10 +2550,11 @@ app.get('/api/analytics', (req, res) => {
         topArtistPlays: topArtist ? topArtist.play_count : 0,
         topPlaylistId: topPl ? topPl.playlist_id : null,
         topPlaylistPlays: topPl ? topPl.pl_plays : 0,
-        todayCount,
+        todayCount: streakData.todayCount,
         uniqueArtists,
-        streak,
-        totalPlays
+        streak: streakData.currentStreak,
+        totalPlays,
+        streakData
     });
 });
 
@@ -1836,6 +2668,12 @@ app.post('/api/fetch-cover', async (req, res) => {
             metadataData[id].coverSource = 'itunes';
             saveMetadataData(metadataData);
 
+    const nextTitleNorm = String(metadataData[id].title || '').trim().toLowerCase();
+    const nextArtistNorm = String(metadataData[id].artist || '').trim().toLowerCase();
+    if (nextTitleNorm !== prevTitleNorm || nextArtistNorm !== prevArtistNorm) {
+        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(id); } catch {}
+    }
+
             results.push({ id, success: true });
             fetched++;
         } catch (e) {
@@ -1858,12 +2696,39 @@ app.post('/api/lyrics/upload/:songId', express.json(), (req, res) => {
             VALUES (?, 1, ?, 'local_upload', ?)
             ON CONFLICT(song_id) DO UPDATE SET synced=1, content=excluded.content, source='local_upload', fetched_at=excluded.fetched_at
         `).run(songId, content, Date.now());
+        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(songId); } catch {}
         res.json({ success: true });
     } catch (e) {
         console.error('Lyrics upload failed:', e);
         res.status(500).json({ success: false, error: e.message });
     }
 });
+
+function isNullishLyricsLabel(val) {
+    if (typeof val !== 'string') return true;
+    const trimmed = val.trim();
+    if (!trimmed) return true;
+    return /^(?:\(?\s*(?:null|nil|none|undefined|n\/a|na|unknown|unknown\s+(?:artist|title|album)|-+)\s*\)?)$/i.test(trimmed);
+}
+
+function hasValidLyricsContent(text) {
+    if (typeof text !== 'string') return false;
+    // Strip LRC timestamps & metadata tags like [00:12.34], [ti:...]
+    const cleaned = text
+        .replace(/\[[^\]]*\]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned || isNullishLyricsLabel(cleaned)) return false;
+    if (/^(?:\(?\s*instrumental\s*\)?)$/i.test(cleaned)) return false;
+    return cleaned.length >= 8;
+}
+
+function isValidLrclibCandidate(r) {
+    if (!r || typeof r !== 'object' || !r.id) return false;
+    if (r.instrumental) return false;
+    if (isNullishLyricsLabel(r.trackName) || isNullishLyricsLabel(r.artistName)) return false;
+    return hasValidLyricsContent(r.syncedLyrics) || hasValidLyricsContent(r.plainLyrics);
+}
 
 app.get('/api/lyrics/:songId', async (req, res) => {
     const songId = req.params.songId;
@@ -1872,42 +2737,71 @@ app.get('/api/lyrics/:songId', async (req, res) => {
 
     // 2. Cache (from a previous LRCLIB fetch or user confirmation or manual upload)
     const cached = db.prepare('SELECT * FROM lyrics_cache WHERE song_id = ?').get(songId);
-    if (cached) {
+    if (cached && hasValidLyricsContent(cached.content)) {
         return res.json({ status: 'found', synced: !!cached.synced, content: cached.content });
+    }
+
+    // 2b. Negative lookup cache: skip re-fetching LRCLIB unless title or artist changed
+    const curTitleNorm = String(meta.title || '').trim().toLowerCase();
+    const curArtistNorm = String(meta.artist || '').trim().toLowerCase();
+    const cachedNotFound = db.prepare('SELECT title_norm, artist_norm FROM lyrics_not_found WHERE song_id = ?').get(songId);
+    if (cachedNotFound && cachedNotFound.title_norm === curTitleNorm && cachedNotFound.artist_norm === curArtistNorm) {
+        return res.json({ status: 'not_found', cached: true });
     }
 
     // 3. LRCLIB Exact Match
     try {
-        const cleanTitle = (meta.title || '').replace(/\s*\([^)]*\)/g, '').trim();
-        const titleEnc = encodeURIComponent(cleanTitle);
-        const artistEnc = encodeURIComponent(meta.artist);
-        const exactUrl = `https://lrclib.net/api/get?artist_name=${artistEnc}&track_name=${titleEnc}`;
-        
-        try {
-            const exactRes = await httpsGet(exactUrl);
-            if (exactRes && (exactRes.syncedLyrics || exactRes.plainLyrics)) {
-                const isSynced = !!exactRes.syncedLyrics;
-                const content = exactRes.syncedLyrics || exactRes.plainLyrics;
-                db.prepare('INSERT INTO lyrics_cache (song_id, synced, content, source, fetched_at) VALUES (?, ?, ?, ?, ?)').run(songId, isSynced ? 1 : 0, content, 'lrclib_exact', Date.now());
-                return res.json({ status: 'found', synced: isSynced, content });
+        const rawTitle = (meta.title || '').trim();
+        const strippedTitle = rawTitle.replace(/\s*\([^)]*\)/g, '').trim();
+        const cleanTitle = !isNullishLyricsLabel(strippedTitle) ? strippedTitle : (!isNullishLyricsLabel(rawTitle) ? rawTitle : '');
+        const cleanArtist = !isNullishLyricsLabel(meta.artist) ? meta.artist.trim() : '';
+
+        if (!cleanTitle) {
+            db.prepare(`
+                INSERT INTO lyrics_not_found (song_id, title_norm, artist_norm, checked_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(song_id) DO UPDATE SET title_norm=excluded.title_norm, artist_norm=excluded.artist_norm, checked_at=excluded.checked_at
+            `).run(songId, curTitleNorm, curArtistNorm, Date.now());
+            return res.json({ status: 'not_found' });
+        }
+
+        if (cleanArtist) {
+            const titleEnc = encodeURIComponent(cleanTitle);
+            const artistEnc = encodeURIComponent(cleanArtist);
+            const exactUrl = `https://lrclib.net/api/get?artist_name=${artistEnc}&track_name=${titleEnc}`;
+
+            try {
+                const exactRes = await httpsGet(exactUrl);
+                if (exactRes && !exactRes.instrumental) {
+                    const isSynced = hasValidLyricsContent(exactRes.syncedLyrics);
+                    const content = isSynced ? exactRes.syncedLyrics : (hasValidLyricsContent(exactRes.plainLyrics) ? exactRes.plainLyrics : null);
+                    if (content) {
+                        db.prepare('INSERT INTO lyrics_cache (song_id, synced, content, source, fetched_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(song_id) DO UPDATE SET synced=excluded.synced, content=excluded.content, source=excluded.source, fetched_at=excluded.fetched_at')
+                            .run(songId, isSynced ? 1 : 0, content, 'lrclib_exact', Date.now());
+                        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(songId); } catch {}
+                        return res.json({ status: 'found', synced: isSynced, content });
+                    }
+                }
+            } catch (e) {
+                // Ignore errors from exact match, proceed to search
             }
-        } catch (e) {
-            // Ignore errors from exact match, proceed to search
         }
 
         // 4. LRCLIB Fuzzy Search
-        const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(meta.artist + ' ' + cleanTitle)}`;
+        const searchQuery = cleanArtist ? `${cleanArtist} ${cleanTitle}` : cleanTitle;
+        const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(searchQuery)}`;
         const searchRes = await httpsGet(searchUrl);
-        
-        if (searchRes && searchRes.length > 0) {
-            const candidates = searchRes.filter(r => r.syncedLyrics || r.plainLyrics).slice(0, 5);
+
+        if (Array.isArray(searchRes) && searchRes.length > 0) {
+            const candidates = searchRes.filter(isValidLrclibCandidate).slice(0, 5);
             if (candidates.length > 0) {
-                const existingFuzzy = db.prepare("SELECT id FROM notifications WHERE type = 'lyrics_fuzzy_match' AND payload LIKE ?").get(`%"songId":"${songId}"%`);
+                try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(songId); } catch {}
+                const existingFuzzy = db.prepare("SELECT id, payload FROM notifications WHERE type = 'lyrics_fuzzy_match' AND payload LIKE ?").get(`%"songId":"${songId}"%`);
                 if (existingFuzzy) {
                     return res.json({ status: 'fuzzy_pending', notificationId: existingFuzzy.id });
                 }
 
-                const payload = JSON.stringify({ songId, candidates, originalTitle: meta.title, originalArtist: meta.artist });
+                const payload = JSON.stringify({ songId, candidates, originalTitle: rawTitle || cleanTitle, originalArtist: cleanArtist || meta.artist });
                 const info = db.prepare(`
                     INSERT INTO notifications (type, title, body, created_at, payload)
                     VALUES ('lyrics_fuzzy_match', ?, ?, ?, ?)
@@ -1921,8 +2815,14 @@ app.get('/api/lyrics/:songId', async (req, res) => {
             }
         }
 
-        // 5. Nothing found
-        const notFoundBody = `No lyrics found online for "${meta.title}" by ${meta.artist}.`;
+        // 5. Nothing found — remember for this title+artist so we don't repeat failed lookups
+        db.prepare(`
+            INSERT INTO lyrics_not_found (song_id, title_norm, artist_norm, checked_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(song_id) DO UPDATE SET title_norm=excluded.title_norm, artist_norm=excluded.artist_norm, checked_at=excluded.checked_at
+        `).run(songId, curTitleNorm, curArtistNorm, Date.now());
+
+        const notFoundBody = `No lyrics found online for "${rawTitle || cleanTitle}"${cleanArtist ? ` by ${cleanArtist}` : ''}.`;
         const existingNotFound = db.prepare("SELECT id FROM notifications WHERE type = 'lyrics_not_found' AND body = ?").get(notFoundBody);
         if (!existingNotFound) {
             db.prepare('INSERT INTO notifications (type, title, body, created_at) VALUES (?, ?, ?, ?)').run(
@@ -1944,27 +2844,52 @@ app.post('/api/lyrics/confirm', async (req, res) => {
     const { songId, lrclib_id, notificationId } = req.body;
     try {
         const lrclibRes = await httpsGet(`https://lrclib.net/api/get/${lrclib_id}`);
-        if (lrclibRes && (lrclibRes.syncedLyrics || lrclibRes.plainLyrics)) {
-            const isSynced = !!lrclibRes.syncedLyrics;
-            const content = lrclibRes.syncedLyrics || lrclibRes.plainLyrics;
-            
+        if (lrclibRes && !lrclibRes.instrumental) {
+            const isSynced = hasValidLyricsContent(lrclibRes.syncedLyrics);
+            const content = isSynced ? lrclibRes.syncedLyrics : (hasValidLyricsContent(lrclibRes.plainLyrics) ? lrclibRes.plainLyrics : null);
+            if (!content) {
+                return res.status(404).json({ error: 'Selected entry contains no valid lyrics' });
+            }
+
             // Upsert cache
             db.prepare(`
                 INSERT INTO lyrics_cache (song_id, synced, content, source, fetched_at) 
                 VALUES (?, ?, ?, ?, ?) 
                 ON CONFLICT(song_id) DO UPDATE SET synced=excluded.synced, content=excluded.content, source=excluded.source, fetched_at=excluded.fetched_at
             `).run(songId, isSynced ? 1 : 0, content, 'user_confirmed', Date.now());
+            try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(songId); } catch {}
             
             if (notificationId) {
-                db.prepare('UPDATE notifications SET seen = 1 WHERE id = ?').run(notificationId);
+                db.prepare('DELETE FROM notifications WHERE id = ?').run(notificationId);
+            } else if (songId) {
+                const fuzzyRows = db.prepare("SELECT id, payload FROM notifications WHERE type = 'lyrics_fuzzy_match'").all();
+                for (const nr of fuzzyRows) {
+                    try {
+                        const p = nr.payload ? JSON.parse(nr.payload) : null;
+                        if (p && String(p.songId) === String(songId)) {
+                            db.prepare('DELETE FROM notifications WHERE id = ?').run(nr.id);
+                        }
+                    } catch {}
+                }
             }
-            
-            return res.json({ status: 'found', synced: isSynced, content });
+
+            return res.json({ status: 'found', synced: isSynced, content, removedNotificationId: notificationId || null });
         }
         res.status(404).json({ error: 'Lyrics not found on LRCLIB' });
     } catch (e) {
         console.error(e);
         res.status(500).json({ error: 'Failed to fetch lyrics' });
+    }
+});
+
+app.delete('/api/lyrics/:songId', (req, res) => {
+    const songId = req.params.songId;
+    try {
+        db.prepare('DELETE FROM lyrics_cache WHERE song_id = ?').run(songId);
+        res.json({ success: true });
+    } catch (e) {
+        console.error('Lyrics delete error:', e);
+        res.status(500).json({ error: 'Failed to delete lyrics' });
     }
 });
 
@@ -1983,6 +2908,13 @@ app.delete('/api/notifications', (req, res) => {
     res.json({ success: true });
 });
 
+app.delete('/api/notifications/:id', (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid notification ID' });
+    db.prepare('DELETE FROM notifications WHERE id = ?').run(id);
+    res.json({ success: true });
+});
+
 // POST /api/notifications/test - Insert a real test notification for Force Notification btn
 app.post('/api/notifications/test', (req, res) => {
     db.prepare('INSERT INTO notifications (type, title, body, created_at) VALUES (?, ?, ?, ?)')
@@ -1995,78 +2927,635 @@ app.post('/api/notifications/test', (req, res) => {
 
 const { spawn } = require('child_process');
 
-// GET /api/discovery/search?q=<query>
-// Search YouTube via yt-dlp and return up to 10 results
-// GET /api/discovery/search?q=<query>
-// Search YouTube via yt-dlp and return up to 10 results
+function runYtDlpSearch(query, start = 1, end = 10, timeoutMs = 20000) {
+    return new Promise((resolve, reject) => {
+        const ytDlpCmd = getYtDlpExecutable();
+        const args = [
+            `ytsearch${end}:${query}`,
+            '--dump-json',
+            '--flat-playlist',
+            '--no-playlist',
+            '--no-warnings',
+            '--ignore-errors',
+            '--playlist-start', String(start),
+            '--playlist-end', String(end),
+        ];
+        if (hasNodeRuntime()) {
+            args.push('--js-runtimes', 'node');
+        }
+        const proc = spawn(ytDlpCmd, args);
+        let stdout = '';
+        let stderr = '';
+
+        const timeoutId = setTimeout(() => {
+            proc.kill('SIGKILL');
+            reject(new Error(`Search timed out after ${Math.round(timeoutMs / 1000)} seconds`));
+        }, timeoutMs);
+
+        proc.stdout.on('data', d => stdout += d.toString());
+        proc.stderr.on('data', d => stderr += d.toString());
+        proc.on('close', code => {
+            clearTimeout(timeoutId);
+            if (code !== 0 && !stdout) return reject(new Error(stderr.trim() || 'yt-dlp error'));
+            const parsed = stdout.trim().split('\n').filter(Boolean).map(line => {
+                try {
+                    const r = JSON.parse(line);
+                    return {
+                        id: r.id,
+                        title: r.title,
+                        channel: r.channel || r.uploader || '',
+                        thumbnail: r.thumbnail || (r.thumbnails && r.thumbnails[0]?.url) || '',
+                        duration: r.duration || 0,
+                    };
+                } catch { return null; }
+            }).filter(Boolean);
+            resolve(parsed);
+        });
+        proc.on('error', err => {
+            clearTimeout(timeoutId);
+            reject(err);
+        });
+    });
+}
+
+function normalizeTasteText(str) {
+    return String(str || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[\(\[][^)\]]*(?:official|audio|video|lyric|lyrics|visualizer|hd|4k|hq|explicit|clean|remaster|live|version)[^)\]]*[\)\]]/gi, ' ')
+        .replace(/[\(\[][^)\]]*[\)\]]/g, ' ')
+        .replace(/[^a-z0-9\s]+/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function splitArtistCredits(artistStr) {
+    if (isNullishLyricsLabel(artistStr)) return [];
+    return String(artistStr)
+        .split(/\s*(?:,|&|\bx\b|\bfeat\.?\b|\bft\.?\b|\bwith\b|\band\b)\s*/i)
+        .map(a => a.trim())
+        .filter(a => a.length >= 2 && !isNullishLyricsLabel(a));
+}
+
+function extractCollaboratorsFromTitle(titleStr, primaryArtistLower) {
+    const out = [];
+    const m = String(titleStr || '').match(/(?:\(|\[|\s)(?:feat\.?|ft\.?|with)\s+([^\)\]\-]+)/i);
+    if (m && m[1]) {
+        for (const name of splitArtistCredits(m[1])) {
+            if (name.toLowerCase() !== primaryArtistLower) out.push(name);
+        }
+    }
+    return out;
+}
+
+function isTrackAlreadyOwned(ytTitle, ytChannel, ownedEntries) {
+    const normYt = normalizeTasteText(ytTitle);
+    const normChan = normalizeTasteText(ytChannel);
+    if (!normYt) return true;
+    // Also strip leading "Artist - " prefix when checking bare title
+    const dashParts = String(ytTitle || '').split(/\s+[-–—]\s+/);
+    const strippedYtTitle = dashParts.length > 1 ? normalizeTasteText(dashParts.slice(1).join(' ')) : normYt;
+
+    for (const owned of ownedEntries) {
+        if (!owned.title) continue;
+        if (normYt === owned.title || strippedYtTitle === owned.title) {
+            if (!owned.artist || owned.title.length >= 6 || normYt.includes(owned.artist) || normChan.includes(owned.artist)) {
+                return true;
+            }
+        }
+        if (owned.title.length >= 6 && (normYt.includes(owned.title) || strippedYtTitle.includes(owned.title))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+async function enrichTasteFromItunes(seedArtists, ownedArtistsSet) {
+    const genreScores = new Map();
+    const relatedArtists = new Map();
+    const unownedCuts = [];
+
+    const targets = seedArtists.slice(0, 3);
+    const settled = await Promise.allSettled(
+        targets.map((a) =>
+            httpsGet(`https://itunes.apple.com/search?term=${encodeURIComponent(a.name)}&entity=song&limit=15`, 4500)
+                .then((data) => ({ seed: a.name, results: Array.isArray(data?.results) ? data.results : [] }))
+        )
+    );
+
+    for (const res of settled) {
+        if (res.status !== 'fulfilled') continue;
+        const { seed, results } = res.value;
+        const seedLower = seed.toLowerCase();
+
+        for (const r of results) {
+            if (r.primaryGenreName && !isNullishLyricsLabel(r.primaryGenreName)) {
+                const g = r.primaryGenreName.trim();
+                genreScores.set(g, (genreScores.get(g) || 0) + 1);
+            }
+            const credits = [
+                ...splitArtistCredits(r.artistName),
+                ...extractCollaboratorsFromTitle(r.trackName, seedLower),
+            ];
+            for (const c of credits) {
+                const cl = c.toLowerCase();
+                if (cl === seedLower || seedLower.includes(cl) || cl.includes(seedLower)) continue;
+                const boost = ownedArtistsSet.has(cl) ? 0.4 : 1.5; // prefer fresh artists user doesn't already spam
+                const prev = relatedArtists.get(cl) || { name: c, score: 0, via: seed };
+                prev.score += boost;
+                relatedArtists.set(cl, prev);
+            }
+            if (r.trackName && !isNullishLyricsLabel(r.trackName)) {
+                unownedCuts.push({ title: r.trackName, artist: r.artistName || seed });
+            }
+        }
+    }
+
+    const topGenres = Array.from(genreScores.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([g]) => g);
+
+    const collaborators = Array.from(relatedArtists.values())
+        .sort((a, b) => b.score - a.score);
+
+    return { topGenres, collaborators, unownedCuts };
+}
+
+function buildUserTasteProfile() {
+    const now = Date.now();
+    const artistMap = new Map();
+    const genreMap = new Map();
+    const trackMap = new Map();
+    const ownedEntries = [];
+    const ownedArtistsSet = new Set();
+
+    const metaRows = db.prepare('SELECT song_id, title, artist, filename FROM metadata').all();
+    const metaById = new Map();
+    const bankArtistsBySong = new Map();
+    try {
+        const saRows = db.prepare(`
+            SELECT sa.song_id, a.name
+            FROM song_artists sa
+            JOIN artists a ON a.id = sa.artist_id
+            ORDER BY sa.song_id, sa.position ASC
+        `).all();
+        for (const r of saRows) {
+            if (!bankArtistsBySong.has(r.song_id)) bankArtistsBySong.set(r.song_id, []);
+            bankArtistsBySong.get(r.song_id).push(r.name);
+        }
+    } catch {}
+
+    for (const m of metaRows) {
+        metaById.set(m.song_id, m);
+        const rawTitle = m.title || (m.filename ? m.filename.replace(/\.[^/.]+$/, '') : '');
+        const normT = normalizeTasteText(rawTitle);
+        const normA = !isNullishLyricsLabel(m.artist) ? normalizeTasteText(m.artist) : '';
+        if (normT && normT.length >= 2) {
+            ownedEntries.push({ title: normT, artist: normA });
+        }
+        const credits = bankArtistsBySong.get(m.song_id) || splitArtistCredits(m.artist);
+        for (const cr of credits) {
+            ownedArtistsSet.add(cr.toLowerCase());
+        }
+    }
+
+    const addArtistScore = (artistInput, weight, trackTitle = null, playedAt = 0) => {
+        const credits = Array.isArray(artistInput) ? artistInput : splitArtistCredits(artistInput);
+        credits.forEach((clean, idx) => {
+            const share = idx === 0 ? 1.0 : 0.55;
+            const key = clean.toLowerCase();
+            const prev = artistMap.get(key) || {
+                name: clean,
+                score: 0,
+                plays: 0,
+                recentPlays: 0,
+                lastPlayedAt: 0,
+                topTrack: trackTitle,
+            };
+            prev.score += weight * share;
+            if (weight > 0) prev.plays += 1;
+            if (playedAt && (now - playedAt) < 30 * 86400000 && weight > 0) {
+                prev.recentPlays += 1;
+            }
+            if (playedAt > prev.lastPlayedAt) prev.lastPlayedAt = playedAt;
+            if (!prev.topTrack && trackTitle && !isNullishLyricsLabel(trackTitle)) {
+                prev.topTrack = trackTitle.trim();
+            }
+            artistMap.set(key, prev);
+        });
+    };
+
+    const addGenreScore = (genreRaw, weight) => {
+        if (!genreRaw || isNullishLyricsLabel(genreRaw)) return;
+        const clean = String(genreRaw).trim();
+        const key = clean.toLowerCase();
+        const prev = genreMap.get(key) || { name: clean, score: 0 };
+        prev.score += weight;
+        genreMap.set(key, prev);
+    };
+
+    // 1. Playback history signal (recency-decayed + completion duration + skip weighted)
+    const histRows = db.prepare(`
+        SELECT song_id, title, artist, genre, duration, duration_listened, COALESCE(skipped, 0) as skipped, played_at, hour
+        FROM history
+        ORDER BY played_at DESC
+        LIMIT 2500
+    `).all();
+
+    let qualifiedHistCount = 0;
+    let nightPlays = 0;
+    for (const row of histRows) {
+        const meta = metaById.get(row.song_id);
+        const bankNames = bankArtistsBySong.get(row.song_id);
+        const artist = (bankNames && bankNames.length > 0)
+            ? bankNames
+            : (!isNullishLyricsLabel(meta?.artist) ? meta.artist : row.artist);
+        const title = !isNullishLyricsLabel(meta?.title) ? meta.title : row.title;
+        const genre = row.genre || null;
+
+        const ageDays = Math.max(0, (now - (row.played_at || now)) / 86400000);
+        const recency = 0.4 + 1.6 * Math.exp(-ageDays / 35);
+        const dur = Number(row.duration) || 0;
+        const listened = Number(row.duration_listened);
+        const completionBoost = !row.skipped && dur > 0 && isFinite(listened)
+            ? Math.min(1.35, Math.max(0.7, listened / dur))
+            : 1.0;
+
+        const delta = row.skipped ? -0.5 * recency : recency * completionBoost;
+        if (!row.skipped) {
+            qualifiedHistCount += 1;
+            if (row.hour >= 21 || row.hour < 5) nightPlays += 1;
+        }
+
+        addArtistScore(artist, delta, title, row.played_at || 0);
+        addGenreScore(genre, delta);
+
+        const primaryArtistName = Array.isArray(artist) ? artist[0] : artist;
+        if (!row.skipped && !isNullishLyricsLabel(title) && !isNullishLyricsLabel(primaryArtistName)) {
+            const tKey = String(row.song_id || `${title}|${primaryArtistName}`);
+            const prevT = trackMap.get(tKey) || { title: title.trim(), artist: primaryArtistName.trim(), score: 0 };
+            prevT.score += recency * completionBoost;
+            trackMap.set(tKey, prevT);
+        }
+    }
+
+    // 2. Song stats & artist stats aggregate signal
+    try {
+        const songStatRows = db.prepare('SELECT song_id, play_count FROM song_stats ORDER BY play_count DESC LIMIT 50').all();
+        for (const ss of songStatRows) {
+            const meta = metaById.get(ss.song_id);
+            if (!meta || ss.play_count <= 0) continue;
+            const bankNames = bankArtistsBySong.get(ss.song_id);
+            addArtistScore(bankNames?.length ? bankNames : meta.artist, Math.min(4.0, Math.log1p(ss.play_count) * 0.8), meta.title);
+        }
+    } catch {}
+
+    try {
+        const statRows = db.prepare('SELECT artist, play_count FROM artist_stats ORDER BY play_count DESC LIMIT 25').all();
+        for (const sr of statRows) {
+            if (sr.play_count > 0) {
+                addArtistScore(sr.artist, Math.min(3.5, Math.log1p(sr.play_count) * 0.7));
+            }
+        }
+    } catch {}
+
+    // 3. Playlist curation boost
+    const plRows = db.prepare('SELECT song_id FROM playlist_songs').all();
+    for (const pr of plRows) {
+        const meta = metaById.get(pr.song_id);
+        if (!meta) continue;
+        const bankNames = bankArtistsBySong.get(pr.song_id);
+        addArtistScore(bankNames?.length ? bankNames : meta.artist, 1.4, meta.title);
+    }
+
+    // 4. Cold-start fallback from local library metadata
+    if (qualifiedHistCount < 3) {
+        for (const m of metaRows) {
+            const bankNames = bankArtistsBySong.get(m.song_id);
+            addArtistScore(bankNames?.length ? bankNames : m.artist, 1.0, m.title);
+        }
+    }
+
+    const rankedArtists = Array.from(artistMap.values())
+        .filter(a => a.score > 0.2)
+        .sort((a, b) => b.score - a.score);
+
+    const topArtists = rankedArtists.slice(0, 6);
+    const emergingArtist = rankedArtists
+        .slice(2, 12)
+        .sort((a, b) => b.recentPlays - a.recentPlays || b.lastPlayedAt - a.lastPlayedAt)[0] || null;
+
+    const topGenres = Array.from(genreMap.values())
+        .filter(g => g.score > 0.2)
+        .sort((a, b) => b.score - a.score)
+        .map(g => g.name);
+
+    const topTracks = Array.from(trackMap.values())
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3);
+
+    const isNightOwl = qualifiedHistCount >= 6 && (nightPlays / qualifiedHistCount) >= 0.36;
+
+    return {
+        topArtists,
+        emergingArtist,
+        topGenres,
+        topTracks,
+        isNightOwl,
+        ownedEntries,
+        ownedArtistsSet,
+        hasPersonalTaste: topArtists.length > 0,
+        sourceMode: qualifiedHistCount >= 3 ? 'history' : (metaRows.length > 0 ? 'library' : 'starter'),
+    };
+}
+
+let cachedRecs = { items: [], tasteSummary: null, generatedAt: 0, expiresAt: 0 };
+
+// GET /api/discovery/recommendations?offset=0&limit=18&refresh=0
+// Recommends YouTube tracks tailored to local playback history, playlists, collaborators & genre vibes
+app.get('/api/discovery/recommendations', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1';
+    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+    const limit = Math.max(6, Math.min(30, parseInt(req.query.limit, 10) || 18));
+
+    if (!forceRefresh && cachedRecs.items.length > 0 && Date.now() < cachedRecs.expiresAt) {
+        const slice = cachedRecs.items.slice(offset, offset + limit);
+        return res.json({
+            items: slice,
+            offset,
+            nextOffset: offset + slice.length,
+            hasMore: offset + slice.length < cachedRecs.items.length,
+            totalCount: cachedRecs.items.length,
+            tasteSummary: cachedRecs.tasteSummary,
+            generatedAt: cachedRecs.generatedAt,
+        });
+    }
+
+    try {
+        const taste = buildUserTasteProfile();
+        const itunes = taste.topArtists.length > 0
+            ? await enrichTasteFromItunes(taste.topArtists, taste.ownedArtistsSet).catch(() => ({ topGenres: [], collaborators: [], unownedCuts: [] }))
+            : { topGenres: [], collaborators: [], unownedCuts: [] };
+
+        const mergedGenres = Array.from(new Set([...taste.topGenres, ...itunes.topGenres])).slice(0, 3);
+        const queries = [];
+
+        if (taste.topArtists.length > 0) {
+            const a1 = taste.topArtists[0];
+            const a2 = taste.topArtists[1] || null;
+            const a3 = taste.topArtists[2] || null;
+            const t1 = taste.topTracks[0] || null;
+            const c1 = itunes.collaborators[0] || null;
+            const c2 = itunes.collaborators[1] || null;
+            const vibeTag = taste.isNightOwl ? 'late night vibe' : 'official audio';
+
+            // 1. Track-seeded vibe similarity
+            if (t1) {
+                queries.push({
+                    q: `songs like ${t1.title} ${t1.artist} ${vibeTag}`,
+                    reason: `Similar to ${t1.title}`,
+                });
+            } else {
+                queries.push({
+                    q: `artists similar to ${a1.name} ${vibeTag}`,
+                    reason: `Similar to ${a1.name}`,
+                });
+            }
+
+            // 2. Top collaborator / adjacent artist discovery (new voices!)
+            if (c1) {
+                queries.push({
+                    q: `${c1.name} best songs official audio`,
+                    reason: `Related to ${c1.via}`,
+                });
+            } else if (a2) {
+                queries.push({
+                    q: `songs like ${a1.name} ${a2.name} ${vibeTag}`,
+                    reason: `Blend: ${a1.name} & ${a2.name}`,
+                });
+            }
+
+            // 3. Genre + Top Artist style expansion
+            if (mergedGenres[0]) {
+                queries.push({
+                    q: `${mergedGenres[0]} like ${a1.name} new music official audio`,
+                    reason: `${mergedGenres[0]} Discovery`,
+                });
+            } else {
+                queries.push({
+                    q: `${a1.name} underrated deep cuts official audio`,
+                    reason: `More from ${a1.name}`,
+                });
+            }
+
+            // 4. Second collaborator or #2/#3 anchor artist
+            if (c2) {
+                queries.push({
+                    q: `${c2.name} popular tracks official audio`,
+                    reason: `Connected to ${c2.via}`,
+                });
+            } else if (a2) {
+                queries.push({
+                    q: `${a2.name} official audio tracks`,
+                    reason: `Because you play ${a2.name}`,
+                });
+            }
+
+            // 5. #3 anchor or emerging recent favorite
+            const freshSeed = taste.emergingArtist && taste.emergingArtist.name !== a1.name
+                ? taste.emergingArtist
+                : a3 || a2 || a1;
+            queries.push({
+                q: `${freshSeed.name} best songs official audio`,
+                reason: `In your recent rotation: ${freshSeed.name}`,
+            });
+
+            // 6. Deep cut / alternate vibe query
+            if (taste.isNightOwl) {
+                queries.push({
+                    q: `${a1.name} ${a2 ? a2.name : ''} late night type songs audio`,
+                    reason: 'Late-Night Match',
+                });
+            } else if (a3 && a3.name !== freshSeed.name) {
+                queries.push({
+                    q: `${a3.name} official audio`,
+                    reason: `Because you play ${a3.name}`,
+                });
+            } else {
+                queries.push({
+                    q: `${a1.name} features unreleased best tracks audio`,
+                    reason: `More like ${a1.name}`,
+                });
+            }
+        } else {
+            queries.push(
+                { q: 'lofi chill beats music audio', reason: 'Popular Chill Picks' },
+                { q: 'indie pop hits official audio', reason: 'Popular Indie Picks' },
+                { q: 'late night r&b essentials audio', reason: 'Late Night Vibes' },
+                { q: 'alt hip hop underground hits audio', reason: 'Trending Picks' }
+            );
+        }
+
+        const settled = await Promise.allSettled(
+            queries.map(spec => runYtDlpSearch(spec.q, 1, 16, 18000).then(items => ({ spec, items })))
+        );
+
+        const buckets = [];
+        for (const r of settled) {
+            if (r.status === 'fulfilled' && Array.isArray(r.value.items)) {
+                buckets.push(r.value);
+            }
+        }
+
+        const seenIds = new Set();
+        const seenNormalizedTitles = new Set();
+        const channelCounts = new Map();
+        const merged = [];
+        const maxPerBucket = Math.max(0, ...buckets.map(b => b.items.length));
+
+        for (let idx = 0; idx < maxPerBucket; idx++) {
+            for (const bucket of buckets) {
+                const item = bucket.items[idx];
+                if (!item || !item.id || seenIds.has(item.id)) continue;
+                // Skip tiny clips (<45s) and long album/mix uploads (>9m)
+                if (item.duration && (item.duration < 45 || item.duration > 540)) continue;
+
+                // Skip tracks the user already owns (diacritics & YouTube suffix aware)
+                if (isTrackAlreadyOwned(item.title, item.channel, taste.ownedEntries)) continue;
+
+                // Avoid near-duplicate uploads of the exact same song in recommendations
+                const normKey = normalizeTasteText(item.title);
+                if (normKey && seenNormalizedTitles.has(normKey)) continue;
+
+                // Balance channel diversity so one artist doesn't dominate the whole page
+                const chanKey = normalizeTasteText(item.channel) || 'unknown';
+                const cCount = channelCounts.get(chanKey) || 0;
+                if (cCount >= 5) continue;
+
+                seenIds.add(item.id);
+                if (normKey) seenNormalizedTitles.add(normKey);
+                channelCounts.set(chanKey, cCount + 1);
+                merged.push({ ...item, reason: bucket.spec.reason });
+                if (merged.length >= 72) break;
+            }
+            if (merged.length >= 72) break;
+        }
+
+        const chipSeeds = [];
+        const chipSeen = new Set();
+        for (const a of taste.topArtists) {
+            const k = a.name.toLowerCase();
+            if (!chipSeen.has(k)) { chipSeen.add(k); chipSeeds.push({ label: a.name, kind: 'artist' }); }
+            if (chipSeeds.length >= 4) break;
+        }
+        for (const c of itunes.collaborators.slice(0, 2)) {
+            const k = c.name.toLowerCase();
+            if (!chipSeen.has(k)) { chipSeen.add(k); chipSeeds.push({ label: c.name, kind: 'related' }); }
+            if (chipSeeds.length >= 6) break;
+        }
+        for (const g of mergedGenres.slice(0, 2)) {
+            const k = g.toLowerCase();
+            if (!chipSeen.has(k)) { chipSeen.add(k); chipSeeds.push({ label: g, kind: 'genre' }); }
+        }
+
+        const tasteSummary = {
+            seedArtists: taste.topArtists.slice(0, 4).map(a => a.name),
+            relatedArtists: itunes.collaborators.slice(0, 3).map(c => c.name),
+            seedGenres: mergedGenres,
+            chips: chipSeeds.slice(0, 7),
+            sourceMode: taste.sourceMode,
+            label:
+                taste.sourceMode === 'history'
+                    ? 'Tailored from your listening history & playlists'
+                    : taste.sourceMode === 'library'
+                        ? 'Tailored from your local library'
+                        : 'Starter picks for your library',
+        };
+
+        const generatedAt = Date.now();
+        if (merged.length > 0) {
+            cachedRecs = { items: merged, tasteSummary, generatedAt, expiresAt: generatedAt + 5 * 60 * 1000 };
+        }
+
+        const slice = merged.slice(offset, offset + limit);
+        res.json({
+            items: slice,
+            offset,
+            nextOffset: offset + slice.length,
+            hasMore: offset + slice.length < merged.length,
+            totalCount: merged.length,
+            tasteSummary,
+            generatedAt,
+        });
+    } catch (err) {
+        console.error('[Discovery] recommendations error:', err.message);
+        res.status(500).json({ error: 'Failed to generate recommendations' });
+    }
+});
+
+// GET /api/discovery/search?q=<query>&offset=0&limit=10
+// Search YouTube via yt-dlp with paginated slicing
 app.get('/api/discovery/search', async (req, res) => {
     let q = (req.query.q || '').trim();
     if (!q) return res.status(400).json({ error: 'Missing query' });
     // Prevent argument injection by stripping leading CLI flags and limiting query length
     q = q.replace(/^-+/, '').slice(0, 150);
 
+    const MAX_RESULTS = 100;
+    const offset = Math.max(0, Math.min(MAX_RESULTS, parseInt(req.query.offset, 10) || 0));
+    const limit = Math.max(1, Math.min(20, parseInt(req.query.limit, 10) || 10));
+    if (offset >= MAX_RESULTS) {
+        return res.json({ items: [], nextOffset: offset, hasMore: false });
+    }
+
+    const start = offset + 1;
+    const end = Math.min(MAX_RESULTS, offset + limit);
+    const probeEnd = Math.min(MAX_RESULTS + 1, end + 1);
+
     try {
-        const results = await new Promise((resolve, reject) => {
-            const ytDlpCmd = getYtDlpExecutable();
-            const args = [
-                `ytsearch10:${q}`,
-                '--dump-json',
-                '--flat-playlist',
-                '--no-playlist',
-                '--no-warnings',
-                '--ignore-errors',
-            ];
-            if (hasNodeRuntime()) {
-                args.push('--js-runtimes', 'node');
-            }
-            const proc = spawn(ytDlpCmd, args);
-            let stdout = '';
-            let stderr = '';
-
-            const timeoutId = setTimeout(() => {
-                proc.kill('SIGKILL');
-                reject(new Error('Search timed out after 15 seconds'));
-            }, 15000);
-
-            proc.stdout.on('data', d => stdout += d.toString());
-            proc.stderr.on('data', d => stderr += d.toString());
-            proc.on('close', code => {
-                clearTimeout(timeoutId);
-                if (code !== 0 && !stdout) return reject(new Error(stderr.trim() || 'yt-dlp error'));
-                const items = stdout.trim().split('\n').filter(Boolean).map(line => {
-                    try {
-                        const r = JSON.parse(line);
-                        return {
-                            id: r.id,
-                            title: r.title,
-                            channel: r.channel || r.uploader || '',
-                            thumbnail: r.thumbnail || (r.thumbnails && r.thumbnails[0]?.url) || '',
-                            duration: r.duration || 0,
-                        };
-                    } catch { return null; }
-                }).filter(Boolean);
-                resolve(items);
-            });
-            proc.on('error', err => {
-                clearTimeout(timeoutId);
-                reject(err);
-            });
+        const rawItems = await runYtDlpSearch(q, start, probeEnd, 20000);
+        const items = rawItems.slice(0, limit);
+        const hasMore = rawItems.length > limit && end < MAX_RESULTS;
+        res.json({
+            items,
+            nextOffset: offset + items.length,
+            hasMore,
         });
-        res.json(results);
     } catch (err) {
         console.error('[Discovery] search error:', err.message);
         res.status(500).json({ error: 'Search failed', detail: err.message });
     }
 });
 
-// POST /api/discovery/download  { videoId, title }
-// Downloads audio as MP3 into SONGS_DIR via yt-dlp
+// Track active YouTube downloads by jobId so clients can pause or cancel mid-transfer
+const activeDiscoveryDownloads = new Map();
+
+function cleanupPartialDownloadFiles(entry) {
+    if (!entry) return;
+    setTimeout(() => {
+        for (const p of entry.partFiles) {
+            try {
+                if (fs.existsSync(p) && !p.toLowerCase().endsWith('.mp3')) {
+                    fs.unlinkSync(p);
+                }
+            } catch {}
+        }
+    }, 180);
+}
+
+// POST /api/discovery/download  { videoId, title, jobId? }
+// Downloads audio as MP3 into SONGS_DIR via yt-dlp (supports --continue resume)
 app.post('/api/discovery/download', (req, res) => {
-    const { videoId, title } = req.body;
+    const { videoId, title, jobId: rawJobId } = req.body;
     // Strictly validate YouTube video ID format (11 base64url characters)
     if (!videoId || typeof videoId !== 'string' || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
         return res.status(400).json({ error: 'Invalid YouTube video ID format' });
     }
+
+    const jobId = typeof rawJobId === 'string' && rawJobId.trim()
+        ? rawJobId.trim()
+        : `srv_${videoId}_${Date.now()}`;
 
     res.setHeader('Content-Type', 'application/x-ndjson');
     res.setHeader('Cache-Control', 'no-cache');
@@ -2074,81 +3563,177 @@ app.post('/api/discovery/download', (req, res) => {
 
     const url = `https://www.youtube.com/watch?v=${videoId}`;
     const outputTemplate = path.join(SONGS_DIR, '%(title)s.%(ext)s');
-
     const ytDlpCmd = getYtDlpExecutable();
-    const args = [
-        url,
-        '-x',
-        '-f', 'bestaudio/best',
-        '--audio-format', 'mp3',
-        '--audio-quality', '0',
-        '--embed-thumbnail',
-        '--add-metadata',
-        '--no-playlist',
-        '--no-warnings',
-        '--ignore-errors',
-        '--no-keep-video',
-        '-o', outputTemplate,
-        '--newline'
-    ];
 
-    if (usableFfmpeg) {
-        args.push('--ffmpeg-location', usableFfmpeg);
-    }
-    if (hasNodeRuntime()) {
-        args.push('--js-runtimes', 'node');
-    }
+    const buildDownloadArgs = (attempt = 0) => {
+        const formatSelector =
+            attempt === 1
+                ? '234/233/bestaudio[protocol^=m3u8]/bestaudio/best'
+                : attempt >= 2
+                    ? '18/bestaudio/best'
+                    : 'bestaudio/best';
+        const args = [
+            url,
+            '-x',
+            '-f', formatSelector,
+            '--audio-format', 'mp3',
+            '--audio-quality', '0',
+            attempt === 0 ? '--continue' : '--no-continue',
+            '--embed-thumbnail',
+            '--add-metadata',
+            '--no-playlist',
+            '--no-warnings',
+            '--ignore-errors',
+            '--no-keep-video',
+            '-o', outputTemplate,
+            '--newline'
+        ];
+        if (usableFfmpeg) {
+            args.push('--ffmpeg-location', usableFfmpeg);
+        }
+        if (hasNodeRuntime()) {
+            args.push('--js-runtimes', 'node', '--remote-components', 'ejs:github');
+        }
+        if (attempt === 1) {
+            args.push('--rm-cache-dir');
+        } else if (attempt >= 2) {
+            args.push('--rm-cache-dir', '--extractor-args', 'youtube:player_client=android_vr');
+        }
+        return args;
+    };
 
-    const proc = spawn(ytDlpCmd, args);
-    let stderr = '';
+    const entry = { proc: null, mode: 'running', partFiles: new Set() };
+    activeDiscoveryDownloads.set(jobId, entry);
+
     let isFinished = false;
+    const finishStream = (payload) => {
+        if (isFinished) return;
+        isFinished = true;
+        clearTimeout(timeoutId);
+        activeDiscoveryDownloads.delete(jobId);
+        try {
+            if (!res.writableEnded) {
+                res.write(JSON.stringify(payload) + '\n');
+                res.end();
+            }
+        } catch {}
+    };
 
     // Timeout safety
     const timeoutId = setTimeout(() => {
         if (isFinished) return;
-        proc.kill('SIGKILL');
-        res.write(JSON.stringify({ success: false, error: 'Download timed out' }) + '\n');
-        res.end();
+        entry.mode = 'error';
+        try { entry.proc?.kill('SIGKILL'); } catch {}
+        finishStream({ success: false, error: 'Download timed out' });
     }, 180000);
 
-    let downloadedFilename = '';
-    proc.stdout.on('data', data => {
-        const text = data.toString();
-        const match = text.match(/\[download\]\s+([\d\.]+)%/);
-        if (match) {
-            res.write(JSON.stringify({ progress: parseFloat(match[1]) }) + '\n');
+    // Handle client disconnect (e.g., AbortController abort)
+    res.on('close', () => {
+        if (isFinished) return;
+        if (entry.mode === 'running') {
+            entry.mode = 'cancelled';
+            try { entry.proc?.kill('SIGTERM'); } catch {}
+            cleanupPartialDownloadFiles(entry);
         }
-        const destMatch = text.match(/(?:Destination:\s*|\[ExtractAudio\]\s+Destination:\s*)([^\r\n]+)/);
-        if (destMatch && destMatch[1]) {
-            downloadedFilename = path.basename(destMatch[1].trim());
-        }
-    });
-
-    proc.stderr.on('data', data => stderr += data.toString());
-
-    proc.on('close', (code, signal) => {
         isFinished = true;
         clearTimeout(timeoutId);
-        if (code === 0) {
-            const safeTitle = (title || 'download').replace(/[/\\?%*:|"<>]/g, '-');
-            const finalFilename = downloadedFilename || `${safeTitle}.mp3`;
-            res.write(JSON.stringify({ success: true, filename: finalFilename }) + '\n');
-            res.end();
-        } else {
+        activeDiscoveryDownloads.delete(jobId);
+    });
+
+    const spawnAttempt = (attempt) => {
+        if (isFinished || entry.mode !== 'running') return;
+        const proc = spawn(ytDlpCmd, buildDownloadArgs(attempt));
+        entry.proc = proc;
+
+        let stderr = '';
+        let downloadedFilename = '';
+
+        proc.stdout.on('data', data => {
+            const text = data.toString();
+            const match = text.match(/\[download\]\s+([\d\.]+)%/);
+            if (match && entry.mode === 'running' && !res.writableEnded) {
+                const speedMatch = text.match(/\bat\s+([^\s]+(?:B\/s|iB\/s))/i);
+                const etaMatch = text.match(/\bETA\s+([0-9:]+)/i);
+                const payload = { progress: parseFloat(match[1]) };
+                if (speedMatch && speedMatch[1]) payload.speed = speedMatch[1];
+                if (etaMatch && etaMatch[1]) payload.eta = etaMatch[1];
+                try { res.write(JSON.stringify(payload) + '\n'); } catch {}
+            }
+            const destMatch = text.match(/(?:Destination:\s*|\[ExtractAudio\]\s+Destination:\s*)([^\r\n]+)/);
+            if (destMatch && destMatch[1]) {
+                const destPath = destMatch[1].trim();
+                downloadedFilename = path.basename(destPath);
+                entry.partFiles.add(destPath);
+                entry.partFiles.add(`${destPath}.part`);
+                entry.partFiles.add(`${destPath}.ytdl`);
+            }
+        });
+
+        proc.stderr.on('data', data => stderr += data.toString());
+
+        proc.on('close', (code, signal) => {
+            if (entry.mode === 'paused') {
+                finishStream({ paused: true });
+                return;
+            }
+            if (entry.mode === 'cancelled') {
+                cleanupPartialDownloadFiles(entry);
+                finishStream({ cancelled: true });
+                return;
+            }
+            if (code === 0) {
+                const safeTitle = (title || 'download').replace(/[/\\?%*:|"<>]/g, '-');
+                let finalFilename = downloadedFilename || `${safeTitle}.mp3`;
+                if (!finalFilename.toLowerCase().endsWith('.mp3')) {
+                    const mp3Candidate = finalFilename.replace(/\.[^.]+$/, '.mp3');
+                    if (fs.existsSync(path.join(SONGS_DIR, mp3Candidate))) {
+                        finalFilename = mp3Candidate;
+                    }
+                }
+                let fileSize = null;
+                try {
+                    const fullPath = path.join(SONGS_DIR, finalFilename);
+                    if (fs.existsSync(fullPath)) fileSize = fs.statSync(fullPath).size;
+                } catch {}
+                finishStream({ success: true, filename: finalFilename, size: fileSize });
+                return;
+            }
+
+            if (attempt < 2 && /HTTP Error 403|Forbidden|Requested format is not available/i.test(stderr)) {
+                console.warn(`[Discover] yt-dlp hit HTTP 403 for ${videoId}; retrying cleanly (attempt ${attempt + 2}/3)...`);
+                spawnAttempt(attempt + 1);
+                return;
+            }
+
             let cleanErr = (stderr || '').trim();
             const errLines = cleanErr.split('\n').map(l => l.trim()).filter(Boolean);
             const errorLine = errLines.find(l => l.startsWith('ERROR:')) || errLines[errLines.length - 1] || (signal ? `Download process received ${signal}` : `yt-dlp exited with code ${code}`);
-            res.write(JSON.stringify({ success: false, error: errorLine }) + '\n');
-            res.end();
-        }
-    });
+            finishStream({ success: false, error: errorLine });
+        });
 
-    proc.on('error', err => {
-        isFinished = true;
-        clearTimeout(timeoutId);
-        res.write(JSON.stringify({ success: false, error: err.message }) + '\n');
-        res.end();
-    });
+        proc.on('error', err => {
+            finishStream({ success: false, error: err.message });
+        });
+    };
+
+    spawnAttempt(0);
+});
+
+app.post('/api/discovery/download/:jobId/pause', (req, res) => {
+    const entry = activeDiscoveryDownloads.get(req.params.jobId);
+    if (!entry) return res.json({ ok: true, missing: true });
+    entry.mode = 'paused';
+    try { entry.proc.kill('SIGTERM'); } catch {}
+    res.json({ ok: true, paused: true });
+});
+
+app.post('/api/discovery/download/:jobId/cancel', (req, res) => {
+    const entry = activeDiscoveryDownloads.get(req.params.jobId);
+    if (!entry) return res.json({ ok: true, missing: true });
+    entry.mode = 'cancelled';
+    try { entry.proc.kill('SIGTERM'); } catch {}
+    cleanupPartialDownloadFiles(entry);
+    res.json({ ok: true, cancelled: true });
 });
 
 // GET /api/discovery/lyrics-candidates?songId=<id>
@@ -2161,23 +3746,31 @@ app.get('/api/discovery/lyrics-candidates', async (req, res) => {
     if (!meta) return res.status(404).json({ error: 'Song not found' });
 
     try {
-        const cleanTitle = (meta.title || '').replace(/\s*\([^)]*\)/g, '').trim();
-        const q = encodeURIComponent(`${meta.artist} ${cleanTitle}`);
+        const rawTitle = (meta.title || '').trim();
+        const strippedTitle = rawTitle.replace(/\s*\([^)]*\)/g, '').trim();
+        const cleanTitle = !isNullishLyricsLabel(strippedTitle) ? strippedTitle : (!isNullishLyricsLabel(rawTitle) ? rawTitle : '');
+        const cleanArtist = !isNullishLyricsLabel(meta.artist) ? meta.artist.trim() : '';
+
+        if (!cleanTitle) {
+            return res.json([]);
+        }
+
+        const q = encodeURIComponent(cleanArtist ? `${cleanArtist} ${cleanTitle}` : cleanTitle);
         const searchRes = await httpsGet(`https://lrclib.net/api/search?q=${q}`);
         
         const currentLyrics = db.prepare('SELECT content FROM lyrics_cache WHERE song_id = ?').get(songId);
         const currentContent = currentLyrics ? currentLyrics.content : null;
 
-        const candidates = (searchRes || [])
-            .filter(r => r.syncedLyrics || r.plainLyrics)
+        const candidates = (Array.isArray(searchRes) ? searchRes : [])
+            .filter(isValidLrclibCandidate)
             .slice(0, 15)
             .map(r => ({
                 trackId: r.id,
-                trackName: r.trackName,
-                artistName: r.artistName,
-                albumName: r.albumName,
+                trackName: r.trackName.trim(),
+                artistName: r.artistName.trim(),
+                albumName: !isNullishLyricsLabel(r.albumName) ? r.albumName.trim() : null,
                 duration: r.duration,
-                hasSynced: !!r.syncedLyrics,
+                hasSynced: hasValidLyricsContent(r.syncedLyrics),
                 isCurrent: currentContent && (r.syncedLyrics === currentContent || r.plainLyrics === currentContent)
             }));
         res.json(candidates);
@@ -2195,11 +3788,11 @@ app.post('/api/discovery/lyrics-save', async (req, res) => {
 
     try {
         const track = await httpsGet(`https://lrclib.net/api/get/${trackId}`);
-        if (!track) return res.status(404).json({ error: 'Track not found on LRCLIB' });
+        if (!track || track.instrumental) return res.status(404).json({ error: 'Track not found on LRCLIB' });
 
-        const isSynced = !!track.syncedLyrics;
-        const content = track.syncedLyrics || track.plainLyrics;
-        if (!content) return res.status(404).json({ error: 'No lyrics content' });
+        const isSynced = hasValidLyricsContent(track.syncedLyrics);
+        const content = isSynced ? track.syncedLyrics : (hasValidLyricsContent(track.plainLyrics) ? track.plainLyrics : null);
+        if (!content) return res.status(404).json({ error: 'Selected entry contains no valid lyrics' });
 
         db.prepare(`
             INSERT INTO lyrics_cache (song_id, synced, content, source, fetched_at)
@@ -2210,6 +3803,19 @@ app.post('/api/discovery/lyrics-save', async (req, res) => {
                 source='lrclib_manual',
                 fetched_at=excluded.fetched_at
         `).run(songId, isSynced ? 1 : 0, content, Date.now());
+        try { db.prepare('DELETE FROM lyrics_not_found WHERE song_id = ?').run(songId); } catch {}
+
+        try {
+            const pending = db.prepare("SELECT id, payload FROM notifications WHERE type IN ('lyrics_fuzzy_match', 'lyrics_not_found')").all();
+            for (const nr of pending) {
+                try {
+                    const p = nr.payload ? JSON.parse(nr.payload) : null;
+                    if (p && String(p.songId) === String(songId)) {
+                        db.prepare('DELETE FROM notifications WHERE id = ?').run(nr.id);
+                    }
+                } catch {}
+            }
+        } catch {}
 
         res.json({ success: true, synced: isSynced });
     } catch (err) {

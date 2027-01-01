@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag name (e.g. v3.0.0)'
+        description: 'Release tag name (e.g. v5.0.0)'
         required: true
         default: ''
 
@@ -59,9 +59,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run unit tests
+        run: npm test
+
       - name: Stamp build with commit SHA
-        run: |
-          echo '{"commitSha":"${{ github.sha }}"}' > public/build-info.json
+        run: node -e "require('fs').writeFileSync('public/build-info.json', JSON.stringify({ commitSha: process.env.GITHUB_SHA }) + '\n')"
+        env:
+          GITHUB_SHA: ${{ github.sha }}
 
       - name: Compile & package Baladio
         run: ${{ matrix.build_cmd }}

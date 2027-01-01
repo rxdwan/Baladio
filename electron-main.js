@@ -10,6 +10,7 @@ const fs_   = require('fs');
 const http  = require('http');
 const https = require('https');
 const net   = require('net');
+const discordRpc = require('./discord-rpc-service');
 
 // --- OS Identity & Recognition (Windows AppUserModelId & Process Name) ---
 const APP_ID = 'com.rxdwan.baladio';
@@ -116,6 +117,32 @@ function saveCloseToTraySetting(val) {
     }
 }
 
+function loadDiscordRpcSettings() {
+    try {
+        const file = path.join(app.getPath('userData'), 'server-config.json');
+        if (fs_.existsSync(file)) {
+            const data = JSON.parse(fs_.readFileSync(file, 'utf8'));
+            return {
+                enabled: typeof data.discordRpc === 'boolean' ? data.discordRpc : false,
+                fetchArtwork: typeof data.discord_fetch_artwork === 'boolean' ? data.discord_fetch_artwork : true,
+            };
+        }
+    } catch {}
+    return { enabled: false, fetchArtwork: true };
+}
+
+function saveDiscordRpcSetting(key, val) {
+    try {
+        const file = path.join(app.getPath('userData'), 'server-config.json');
+        let config = {};
+        if (fs_.existsSync(file)) {
+            try { config = JSON.parse(fs_.readFileSync(file, 'utf8')); } catch {}
+        }
+        config[key] = !!val;
+        fs_.writeFileSync(file, JSON.stringify(config, null, 2));
+    } catch {}
+}
+
 // == Desktop Floating Widget State & Helpers =================
 let widgetWindow = null;
 let widgetSettings = {
@@ -175,30 +202,31 @@ function saveWidgetSettings(val) {
 function getWidgetBoundsForKind(kind) {
     switch (kind) {
         case 'pill':
-            return { width: 330, height: 84 };
+            return { width: 360, height: 88 };
         case 'mini':
-            return { width: 340, height: 164 };
+            return { width: 368, height: 174 };
         case 'card':
         default:
-            return { width: 250, height: 330 };
+            return { width: 256, height: 348 };
     }
 }
 
 function applyWidgetBounds(win, width, height, x, y) {
     if (!win || win.isDestroyed()) return;
     // Windows Electron ignores/clamps setSize() when resizable is false;
-    // temporarily unlock min/max & resizable so shrinking from card -> mini/pill works.
+    // temporarily unlock min/max & resizable so growing or shrinking works cleanly.
     try {
+        const w = Math.round(width);
+        const h = Math.round(height);
         win.setResizable(true);
         win.setMinimumSize(1, 1);
         win.setMaximumSize(4000, 4000);
-        if (typeof x === 'number' && typeof y === 'number') {
-            win.setBounds({ x: Math.round(x), y: Math.round(y), width, height }, false);
-        } else {
-            win.setSize(width, height, false);
-        }
-        win.setMinimumSize(width, height);
-        win.setMaximumSize(width, height);
+        const cur = win.getBounds();
+        const targetX = typeof x === 'number' ? Math.round(x) : cur.x;
+        const targetY = typeof y === 'number' ? Math.round(y) : cur.y;
+        win.setBounds({ x: targetX, y: targetY, width: w, height: h }, false);
+        win.setMinimumSize(w, h);
+        win.setMaximumSize(w, h);
         win.setResizable(false);
     } catch (e) {
         console.warn('[Baladio] applyWidgetBounds error:', e.message);
@@ -228,6 +256,7 @@ function showWidget() {
             widgetWindow = new BrowserWindow({
                 width: bounds.width,
                 height: bounds.height,
+                useContentSize: true,
                 x: defaultX,
                 y: defaultY,
                 frame: false,
@@ -560,7 +589,9 @@ function createSplashWindow() {
         },
     });
 
-    splashWindow.loadFile(path.join(__dirname, 'splash.html'));
+    const reactSplashPath = path.join(__dirname, 'public', 'dist', 'splash.html');
+    const legacySplashPath = path.join(__dirname, 'splash.html');
+    splashWindow.loadFile(fs_.existsSync(reactSplashPath) ? reactSplashPath : legacySplashPath);
     splashWindow.once('ready-to-show', () => {
         if (splashWindow && !splashWindow.isDestroyed()) {
             splashWindow.show();
@@ -1188,50 +1219,6 @@ const GITHUB_REPO = 'rxdwan/Baladio';
 let downloadedUpdatePath = null;
 
 /**
- * Read the local build commit SHA embedded at CI build time.
- * Falls back to 'dev' during development or if the file is missing.
- */
-function getLocalBuildCommitSha() {
-    try {
-        const buildInfoPath = path.join(__dirname, 'public', 'build-info.json');
-        if (fs_.existsSync(buildInfoPath)) {
-            const info = JSON.parse(fs_.readFileSync(buildInfoPath, 'utf-8'));
-            return (info.commitSha || 'dev').trim();
-        }
-    } catch (e) {
-        console.warn('[Baladio Updater] Could not read build-info.json:', e.message);
-    }
-    return 'dev';
-}
-
-/**
- * Retrieve persisted metadata about the currently installed build (SHA256, asset size, commit).
- */
-function getInstalledBuildMetadata() {
-    try {
-        const p = path.join(app.getPath('userData'), 'installed-build.json');
-        if (fs_.existsSync(p)) {
-            return JSON.parse(fs_.readFileSync(p, 'utf-8'));
-        }
-    } catch (e) {
-        console.warn('[Baladio Updater] Could not read installed-build.json:', e.message);
-    }
-    return null;
-}
-
-/**
- * Persist metadata about the currently installed/downloaded build.
- */
-function saveInstalledBuildMetadata(data) {
-    try {
-        const p = path.join(app.getPath('userData'), 'installed-build.json');
-        fs_.writeFileSync(p, JSON.stringify(data, null, 2), 'utf-8');
-    } catch (e) {
-        console.warn('[Baladio Updater] Could not save installed-build.json:', e.message);
-    }
-}
-
-/**
  * Format bytes-per-second transfer speed into user-friendly string (e.g. 2.4 MB/s, 850 KB/s).
  */
 function formatSpeed(bytesPerSec) {
@@ -1251,164 +1238,6 @@ function formatEta(seconds) {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     return `${mins}m ${secs}s remaining`;
-}
-
-/**
- * Fetch and parse build-manifest.json from release assets if available.
- * Handles HTTPS/HTTP redirects automatically.
- */
-function fetchReleaseManifest(manifestUrl) {
-    return new Promise((resolve) => {
-        if (!manifestUrl) return resolve(null);
-        const getManifest = (url, redirects = 0) => {
-            if (redirects > 5) return resolve(null);
-            const client = url.startsWith('https') ? https : http;
-            const req = client.get(url, {
-                headers: { 'User-Agent': 'Baladio-Desktop/' + app.getVersion() },
-                timeout: 5000
-            }, (res) => {
-                if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-                    try {
-                        const nextUrl = new URL(res.headers.location, url).href;
-                        return getManifest(nextUrl, redirects + 1);
-                    } catch (_) {
-                        return resolve(null);
-                    }
-                }
-                if (res.statusCode !== 200) return resolve(null);
-                let data = '';
-                res.on('data', chunk => data += chunk);
-                res.on('end', () => {
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (_) {
-                        resolve(null);
-                    }
-                });
-            });
-            req.on('error', () => resolve(null));
-            req.on('timeout', () => { req.destroy(); resolve(null); });
-        };
-        getManifest(manifestUrl);
-    });
-}
-
-/**
- * Fetch the commit SHA that a given tag points to via the GitHub Git Refs API.
- * Works for both lightweight and annotated tags.
- * Returns the commit SHA string, or null on failure.
- */
-function fetchTagCommitSha(tagName) {
-    return new Promise((resolve) => {
-        const options = {
-            hostname: 'api.github.com',
-            path: `/repos/${GITHUB_REPO}/git/ref/tags/${tagName.replace(/^v/, '')}`,
-            method: 'GET',
-            headers: {
-                'User-Agent': 'Baladio-Desktop/' + app.getVersion(),
-                'Accept': 'application/vnd.github.v3+json'
-            },
-            timeout: 5000
-        };
-
-        // Try without 'v' prefix first, then with
-        const tryFetch = (refPath) => {
-            const opts = { ...options, path: `/repos/${GITHUB_REPO}/git/ref/tags/${refPath}` };
-            const req = https.get(opts, (res) => {
-                let data = '';
-                res.on('data', chunk => data += chunk);
-                res.on('end', () => {
-                    try {
-                        if (res.statusCode === 200) {
-                            const ref = JSON.parse(data);
-                            // For annotated tags, object.type is 'tag' and we need to dereference.
-                            // For lightweight tags, object.type is 'commit' and sha is directly usable.
-                            if (ref.object && ref.object.type === 'tag') {
-                                // Dereference annotated tag to get the commit SHA
-                                const derefOpts = {
-                                    hostname: 'api.github.com',
-                                    path: `/repos/${GITHUB_REPO}/git/tags/${ref.object.sha}`,
-                                    method: 'GET',
-                                    headers: opts.headers,
-                                    timeout: 5000
-                                };
-                                const derefReq = https.get(derefOpts, (derefRes) => {
-                                    let derefData = '';
-                                    derefRes.on('data', chunk => derefData += chunk);
-                                    derefRes.on('end', () => {
-                                        try {
-                                            const tagObj = JSON.parse(derefData);
-                                            resolve(tagObj.object ? tagObj.object.sha : ref.object.sha);
-                                        } catch (_) {
-                                            resolve(ref.object.sha);
-                                        }
-                                    });
-                                });
-                                derefReq.on('error', () => resolve(ref.object.sha));
-                                derefReq.on('timeout', () => { derefReq.destroy(); resolve(ref.object.sha); });
-                            } else {
-                                resolve(ref.object ? ref.object.sha : null);
-                            }
-                        } else {
-                            resolve(null);
-                        }
-                    } catch (_) {
-                        resolve(null);
-                    }
-                });
-            });
-            req.on('error', () => resolve(null));
-            req.on('timeout', () => { req.destroy(); resolve(null); });
-        };
-
-        // GitHub tags can be stored with or without 'v' prefix
-        const cleanTag = tagName.replace(/^v/, '');
-        // Try with 'v' prefix first (most common for Baladio), then without
-        const optsV = { ...options, path: `/repos/${GITHUB_REPO}/git/ref/tags/v${cleanTag}` };
-        const reqV = https.get(optsV, (res) => {
-            let data = '';
-            res.on('data', chunk => data += chunk);
-            res.on('end', () => {
-                try {
-                    if (res.statusCode === 200) {
-                        const ref = JSON.parse(data);
-                        if (ref.object && ref.object.type === 'tag') {
-                            const derefOpts = {
-                                hostname: 'api.github.com',
-                                path: `/repos/${GITHUB_REPO}/git/tags/${ref.object.sha}`,
-                                method: 'GET',
-                                headers: options.headers,
-                                timeout: 5000
-                            };
-                            const derefReq = https.get(derefOpts, (derefRes) => {
-                                let derefData = '';
-                                derefRes.on('data', chunk => derefData += chunk);
-                                derefRes.on('end', () => {
-                                    try {
-                                        const tagObj = JSON.parse(derefData);
-                                        resolve(tagObj.object ? tagObj.object.sha : ref.object.sha);
-                                    } catch (_) {
-                                        resolve(ref.object.sha);
-                                    }
-                                });
-                            });
-                            derefReq.on('error', () => resolve(ref.object.sha));
-                            derefReq.on('timeout', () => { derefReq.destroy(); resolve(ref.object.sha); });
-                        } else {
-                            resolve(ref.object ? ref.object.sha : null);
-                        }
-                    } else {
-                        // Fallback: try without 'v' prefix
-                        tryFetch(cleanTag);
-                    }
-                } catch (_) {
-                    tryFetch(cleanTag);
-                }
-            });
-        });
-        reqV.on('error', () => tryFetch(cleanTag));
-        reqV.on('timeout', () => { reqV.destroy(); tryFetch(cleanTag); });
-    });
 }
 
 function getUpdatesDir() {
@@ -1522,8 +1351,7 @@ function registerIpc() {
                             const release = JSON.parse(data);
                             const latestVersion = (release.tag_name || '').replace(/^v/, '');
                             const currentVersion = app.getVersion();
-                            const isNewer = isNewerVersion(latestVersion, currentVersion);
-                            const isSameVersion = (latestVersion === currentVersion);
+                            const hasUpdate = isNewerVersion(latestVersion, currentVersion);
 
                             // Detect user OS
                             const platform = process.platform;
@@ -1550,77 +1378,12 @@ function registerIpc() {
 
                             // Check if OS-specific binary is ready on GitHub
                             const isOsBuildReady = !!asset && asset.state === 'uploaded' && (asset.size > 0);
-
-                            // Fetch remote manifest if present among assets
-                            const manifestAsset = assets.find(a => a.name === 'build-manifest.json');
-                            let manifest = null;
-                            if (manifestAsset && manifestAsset.browser_download_url) {
-                                try {
-                                    manifest = await fetchReleaseManifest(manifestAsset.browser_download_url);
-                                } catch (_) {}
-                            }
-
-                            const localCommitSha = getLocalBuildCommitSha();
-                            const installedMeta = getInstalledBuildMetadata();
-
-                            let remoteCommitSha = (manifest && manifest.commitSha) ? manifest.commitSha : null;
-                            if (!remoteCommitSha && release.tag_name) {
-                                try {
-                                    remoteCommitSha = await fetchTagCommitSha(release.tag_name);
-                                } catch (_) {}
-                            }
-                            if (!remoteCommitSha && release.target_commitish) {
-                                remoteCommitSha = release.target_commitish;
-                            }
-
-                            const remoteOsSha256 = (manifest && manifest.platforms && manifest.platforms[osKey])
-                                ? manifest.platforms[osKey].sha256
-                                : null;
-
-                            let hasUpdate = false;
-                            let isRevisionUpdate = false;
-
-                            if (isNewer) {
-                                hasUpdate = true;
-                                isRevisionUpdate = false;
-                            } else if (isSameVersion) {
-                                let buildChanged = false;
-
-                                // 1. Compare commit SHA (if available)
-                                if (remoteCommitSha && localCommitSha && localCommitSha !== 'dev') {
-                                    if (remoteCommitSha !== localCommitSha) {
-                                        buildChanged = true;
-                                    }
-                                }
-
-                                // 2. Compare sha256 checksum from manifest against installed build
-                                if (!buildChanged && remoteOsSha256 && installedMeta && installedMeta.assetSha256) {
-                                    if (remoteOsSha256 !== installedMeta.assetSha256) {
-                                        buildChanged = true;
-                                    }
-                                }
-
-                                // 3. Compare asset file size against installed metadata
-                                if (!buildChanged && asset && installedMeta && installedMeta.assetSize) {
-                                    if (asset.size !== installedMeta.assetSize) {
-                                        buildChanged = true;
-                                    }
-                                }
-
-                                if (buildChanged) {
-                                    hasUpdate = true;
-                                    isRevisionUpdate = true;
-                                }
-                            }
-
                             const downloadUrl = asset ? asset.browser_download_url : (release.zipball_url || release.html_url);
                             const assetSize = asset ? asset.size : 0;
 
                             resolve({
                                 success: true,
                                 hasUpdate,
-                                isSameVersion,
-                                isRevisionUpdate,
                                 isOsBuildReady,
                                 osPlatform: platform,
                                 osName,
@@ -1632,10 +1395,7 @@ function registerIpc() {
                                 publishedAt: release.published_at,
                                 downloadUrl,
                                 assetName: asset ? asset.name : `Baladio-${osKey}-${latestVersion}.${osExt}`,
-                                assetSize,
-                                localCommitSha,
-                                remoteCommitSha,
-                                remoteOsSha256
+                                assetSize
                             });
                         } else if (res.statusCode === 404) {
                             resolve({
@@ -1767,27 +1527,10 @@ function registerIpc() {
                     res.pipe(file);
                     file.on('finish', () => {
                         file.close(() => {
-                            let downloadedSha256 = null;
-                            try {
-                                const buf = fs_.readFileSync(targetPath);
-                                downloadedSha256 = require('crypto').createHash('sha256').update(buf).digest('hex');
-                                saveInstalledBuildMetadata({
-                                    version: app.getVersion(),
-                                    commitSha: getLocalBuildCommitSha(),
-                                    assetName: safeName,
-                                    assetSize: fs_.statSync(targetPath).size,
-                                    assetSha256: downloadedSha256,
-                                    downloadedAt: new Date().toISOString()
-                                });
-                            } catch (e) {
-                                console.warn('[Baladio Updater] Could not save installed build metadata:', e.message);
-                            }
-
                             if (mainWindow && !mainWindow.isDestroyed()) {
                                 mainWindow.webContents.send('updater:downloaded', {
                                     path: targetPath,
-                                    filename: safeName,
-                                    sha256: downloadedSha256
+                                    filename: safeName
                                 });
                             }
                             resolve({ success: true, path: targetPath });
@@ -1972,6 +1715,29 @@ function registerIpc() {
         return { closeToTray };
     });
 
+    // Discord Rich Presence (local IPC only, opt-in)
+    ipcMain.handle('app:get-discord-rpc', () => ({
+        enabled: discordRpc.isEnabled(),
+        fetchArtwork: discordRpc.isFetchArtworkEnabled(),
+    }));
+    ipcMain.handle('app:set-discord-rpc', (_e, { enabled }) => {
+        const flag = Boolean(enabled);
+        saveDiscordRpcSetting('discordRpc', flag);
+        discordRpc.setEnabled(flag);
+        return { enabled: flag };
+    });
+    ipcMain.handle('app:set-discord-fetch-artwork', (_e, { enabled }) => {
+        const flag = Boolean(enabled);
+        saveDiscordRpcSetting('discord_fetch_artwork', flag);
+        discordRpc.setFetchArtwork(flag);
+        return { enabled: flag };
+    });
+    ipcMain.on('discord:presence-update', (_e, state) => {
+        if (state && typeof state === 'object') {
+            discordRpc.updatePresence(state);
+        }
+    });
+
     // Desktop Floating Widget
     ipcMain.handle('app:get-widget-settings', () => ({ ...widgetSettings }));
     ipcMain.handle('app:set-widget-settings', (_e, cfg) => {
@@ -2031,36 +1797,41 @@ function registerIpc() {
     // Cross-platform: uses display.workArea which excludes
     // Windows taskbar, macOS Dock/menu bar, Linux panels.
     // ========================================================
-    ipcMain.on('widget:drag-start', (_e, data) => {
+    ipcMain.on('widget:drag-start', (_e, _data) => {
         if (!widgetWindow || widgetWindow.isDestroyed()) return;
-        const [winX, winY] = widgetWindow.getPosition();
+        const cursor = screen.getCursorScreenPoint();
+        const bounds = widgetWindow.getBounds();
         widgetDragState = {
-            startScreenX: data.screenX,
-            startScreenY: data.screenY,
-            startWinX: winX,
-            startWinY: winY
+            startScreenX: cursor.x,
+            startScreenY: cursor.y,
+            startWinX: bounds.x,
+            startWinY: bounds.y,
+            width: bounds.width,
+            height: bounds.height
         };
     });
 
-    ipcMain.on('widget:drag-move', (_e, data) => {
+    ipcMain.on('widget:drag-move', (_e, _data) => {
         if (!widgetDragState) return;
         if (!widgetWindow || widgetWindow.isDestroyed()) { widgetDragState = null; return; }
 
-        const deltaX = data.screenX - widgetDragState.startScreenX;
-        const deltaY = data.screenY - widgetDragState.startScreenY;
-        let newX = widgetDragState.startWinX + deltaX;
-        let newY = widgetDragState.startWinY + deltaY;
+        const cursor = screen.getCursorScreenPoint();
+        const deltaX = cursor.x - widgetDragState.startScreenX;
+        const deltaY = cursor.y - widgetDragState.startScreenY;
+        let newX = Math.round(widgetDragState.startWinX + deltaX);
+        let newY = Math.round(widgetDragState.startWinY + deltaY);
 
-        // Clamp to the work area of the display nearest to the cursor
-        const { screen } = require('electron');
-        const display = screen.getDisplayNearestPoint({ x: data.screenX, y: data.screenY });
+        // Clamp to the work area of the display nearest to the cursor (0px flush to taskbar & screen edges)
+        const display = screen.getDisplayNearestPoint(cursor);
         const wa = display.workArea;
-        const [wW, wH] = widgetWindow.getSize();
+        const curBounds = widgetWindow.getBounds();
+        const wW = widgetDragState.width || curBounds.width;
+        const wH = widgetDragState.height || curBounds.height;
 
         newX = Math.max(wa.x, Math.min(newX, wa.x + wa.width - wW));
         newY = Math.max(wa.y, Math.min(newY, wa.y + wa.height - wH));
 
-        widgetWindow.setPosition(newX, newY, false);
+        widgetWindow.setPosition(Math.round(newX), Math.round(newY), false);
     });
 
     ipcMain.on('widget:drag-end', () => {
@@ -2077,6 +1848,9 @@ app.whenReady().then(async () => {
     cleanUpdatesDir();
     closeToTray = loadCloseToTraySetting();
     widgetSettings = loadWidgetSettings();
+    const rpcCfg = loadDiscordRpcSettings();
+    discordRpc.setFetchArtwork(rpcCfg.fetchArtwork);
+    discordRpc.setEnabled(rpcCfg.enabled);
     // Re-check startup hidden state now that app is fully ready (deferred detection)
     if (!isStartupHidden) {
         isStartupHidden = detectStartupHidden();
@@ -2164,5 +1938,6 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', (e) => { if (!isQuitting) e.preventDefault(); });
 app.on('before-quit', () => {
     isQuitting = true;
+    discordRpc.shutdown().catch(() => {});
     stopServer().catch(() => {});
 });

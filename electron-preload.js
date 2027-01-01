@@ -66,6 +66,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getCloseTray:   () => ipcRenderer.invoke('app:get-close-to-tray'),
     setCloseTray:   (enabled) => ipcRenderer.invoke('app:set-close-to-tray', { enabled }),
 
+    // Discord Rich Presence (local IPC, opt-in)
+    getDiscordRpcEnabled: () => ipcRenderer.invoke('app:get-discord-rpc'),
+    setDiscordRpcEnabled: (enabled) => ipcRenderer.invoke('app:set-discord-rpc', { enabled }),
+    setDiscordFetchArtwork: (enabled) => ipcRenderer.invoke('app:set-discord-fetch-artwork', { enabled }),
+    sendDiscordPresence:  (state) => ipcRenderer.send('discord:presence-update', state),
+
     // Export folder & saving
     getExportDir:     () => ipcRenderer.invoke('app:export-dir'),
     setExportDir:     (dir) => ipcRenderer.invoke('app:set-export-dir', dir),

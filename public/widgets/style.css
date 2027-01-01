@@ -1,4 +1,4 @@
-/* Baladio Desktop Floating Widget Styles - Identical to Preview */
+/* Baladio Desktop Floating Widget Styles — Modernized Layered Glass */
 :root {
   --text-primary: #ffffff;
   --text-secondary: rgba(255, 255, 255, 0.72);
@@ -10,10 +10,10 @@
   --dominant-primary: 192, 132, 252;
   --dominant-secondary: 30, 20, 50;
   --dominant-ui-primary: #ffffff;
-  --dominant-handle-color: rgba(30, 20, 50, 0.85);
-  --dominant-handle-hover: rgb(30, 20, 50);
-  --drag-handle-color: rgba(255, 255, 255, 0.45);
-  --drag-handle-hover-color: rgba(255, 255, 255, 0.9);
+  --dominant-handle-color: rgba(255, 255, 255, 0.34);
+  --dominant-handle-hover: rgba(255, 255, 255, 0.85);
+  --drag-handle-color: rgba(255, 255, 255, 0.34);
+  --drag-handle-hover-color: rgba(255, 255, 255, 0.88);
 }
 
 * {
@@ -33,21 +33,19 @@ html, body {
   color: var(--text-primary);
   width: 100vw;
   height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
+#root,
 #widget-root {
-  width: 100%;
-  height: 100%;
+  width: 100vw;
+  height: 100vh;
   background: transparent !important;
   background-color: transparent !important;
   display: flex;
 }
 
 /* ========================================================
-   WIDGET CONTAINER (Base glassmorphism identical to preview)
+   WIDGET CONTAINER & AMBIENT COVER WASH
    ======================================================== */
 .widget-container {
   position: relative;
@@ -59,10 +57,69 @@ html, body {
   justify-content: space-between;
   overflow: hidden;
   user-select: none;
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
 
-/* All interactive items and elements ignore OS window drag */
+.widget-ambient-art {
+  position: absolute;
+  inset: -24px;
+  background-size: cover;
+  background-position: center;
+  filter: blur(28px) saturate(1.45);
+  transform: scale(1.18);
+  opacity: 0.24;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.theme-dark .widget-ambient-art,
+.widget-container.theme-dark .widget-ambient-art {
+  display: none;
+}
+
+.theme-light .widget-ambient-art,
+.widget-container.theme-light .widget-ambient-art {
+  opacity: 0.06;
+}
+
+@media (prefers-color-scheme: dark) {
+  .theme-system .widget-ambient-art,
+  .widget-container.theme-system .widget-ambient-art {
+    display: none;
+  }
+}
+
+@media (prefers-color-scheme: light) {
+  .theme-system .widget-ambient-art,
+  .widget-container.theme-system .widget-ambient-art {
+    opacity: 0.06;
+  }
+}
+
+.widget-glass-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.02) 38%,
+    transparent 68%,
+    rgba(255, 255, 255, 0.06) 100%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+.theme-light .widget-glass-sheen,
+.widget-container.theme-light .widget-glass-sheen {
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.85) 0%, rgba(250, 248, 255, 0.72) 55%, rgba(244, 241, 252, 0.82) 100%);
+}
+
+.layout-section {
+  position: relative;
+  z-index: 1;
+}
+
 *,
 .no-drag,
 button,
@@ -78,7 +135,6 @@ body.is-dragging * {
   user-select: none !important;
 }
 
-/* Prevent cover images from being dragged */
 img,
 .pill-cover-img,
 .card-cover-img,
@@ -89,7 +145,7 @@ img,
   pointer-events: none;
 }
 
-/* Drag Handle Area (Right-click to drag) */
+/* Modern Capsule Drag Handle */
 .drag-handle {
   display: inline-flex;
   align-items: center;
@@ -97,15 +153,37 @@ img,
   cursor: grab;
   user-select: none;
   -webkit-app-region: no-drag;
-  color: var(--drag-handle-color, rgba(255, 255, 255, 0.45));
-  transition: color 0.2s ease, opacity 0.2s ease, transform 0.2s ease;
   flex-shrink: 0;
   z-index: 10;
 }
 
-.drag-handle:hover {
-  color: var(--drag-handle-hover-color, rgba(255, 255, 255, 0.9));
-  transform: scale(1.08);
+.widget-grab-pill {
+  display: block;
+  border-radius: 999px;
+  background: var(--drag-handle-color, rgba(255, 255, 255, 0.34));
+  transition: background-color 0.2s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.widget-grab-pill.is-vertical {
+  width: 3.5px;
+  height: 18px;
+}
+
+.widget-grab-pill.is-horizontal {
+  width: 30px;
+  height: 3.5px;
+}
+
+.drag-handle:hover .widget-grab-pill {
+  background: var(--drag-handle-hover-color, rgba(255, 255, 255, 0.88));
+}
+
+.drag-handle:hover .widget-grab-pill.is-vertical {
+  transform: scaleY(1.18);
+}
+
+.drag-handle:hover .widget-grab-pill.is-horizontal {
+  transform: scaleX(1.22);
 }
 
 .drag-handle:active,
@@ -113,34 +191,89 @@ body.is-dragging .drag-handle {
   cursor: grabbing;
 }
 
-.drag-handle-pill {
-  width: 14px;
-  height: 28px;
-  margin-right: 2px;
+.drag-handle-pill,
+.drag-handle-mini {
+  width: 10px;
+  height: 30px;
+  margin-right: 0;
 }
 
 .drag-handle-card {
-  width: 100%;
+  width: 54px;
   height: 12px;
+  margin: 0 auto;
+}
+
+/* Top-right hover window quick actions (Open / Hide) */
+.card-header-bar {
+  position: relative;
   display: flex;
-  justify-content: center;
   align-items: center;
+  justify-content: center;
+  height: 12px;
   margin-bottom: 2px;
 }
 
-.drag-handle-mini {
-  width: 14px;
-  height: 28px;
-  margin-right: 2px;
+.widget-win-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  z-index: 12;
 }
 
-.drag-grid-svg {
-  display: block;
-  pointer-events: none;
-  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.25));
+.card-header-bar .widget-win-actions {
+  position: absolute;
+  right: -2px;
+  top: -4px;
 }
 
-/* Buttons */
+.mini-top .widget-win-actions {
+  align-self: flex-start;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.widget-container:hover .widget-win-actions {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.widget-win-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(12, 12, 22, 0.56);
+  color: rgba(255, 255, 255, 0.85);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, transform 0.14s ease;
+}
+
+.widget-win-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  transform: scale(1.08);
+}
+
+.widget-win-btn-close:hover {
+  background: rgba(239, 68, 68, 0.85);
+  border-color: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+}
+
+.theme-light .widget-win-btn {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: rgba(24, 24, 38, 0.8);
+}
+
+/* Transport Buttons */
 .widget-btn {
   background: transparent;
   border: none;
@@ -152,62 +285,51 @@ body.is-dragging .drag-handle {
   justify-content: center;
   padding: 5px;
   border-radius: 50%;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.18s ease, opacity 0.18s ease, color 0.18s ease;
   outline: none;
 }
 
 .widget-btn:hover {
   opacity: 1;
-  background: rgba(255, 255, 255, 0.15);
-  transform: scale(1.08);
-}
-
-.widget-btn:active {
-  transform: scale(0.95);
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .widget-btn.active {
   color: var(--accent-pink);
   opacity: 1;
+  position: relative;
 }
 
 .widget-btn-play {
   opacity: 1;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.widget-btn-play:hover {
-  transform: scale(1.1);
 }
 
 /* ========================================================
-   THEMES (Matching .widget-preview-box themes exactly)
+   THEMES
    ======================================================== */
 
 /* 1. Liquid Glass (Standard - Default) */
 .theme-standard .widget-container,
 .widget-container.theme-standard {
-  background:
-    linear-gradient(165deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0.04) 35%, rgba(255, 255, 255, 0.08) 65%, rgba(255, 255, 255, 0.18) 100%),
-    rgba(16, 18, 27, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: rgba(15, 16, 28, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.45),
+    inset 0 1px 1px rgba(255, 255, 255, 0.34),
     inset 0 -1px 1px rgba(255, 255, 255, 0.08),
-    0 0 0 1px rgba(255, 255, 255, 0.18);
+    0 0 0 1px rgba(255, 255, 255, 0.1);
   color: #ffffff;
   --text-primary: #ffffff;
   --text-secondary: rgba(255, 255, 255, 0.72);
   --wave-color: #ffffff;
   --wave-unplayed: rgba(255, 255, 255, 0.22);
-  --drag-handle-color: rgba(255, 255, 255, 0.45);
+  --drag-handle-color: rgba(255, 255, 255, 0.34);
   --drag-handle-hover-color: #ffffff;
 }
 
 .theme-standard .widget-btn-play {
-  background: rgba(255, 255, 255, 0.95) !important;
-  color: #111111 !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  background: rgba(255, 255, 255, 0.96) !important;
+  color: #11111a !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
 }
 
 .theme-standard .widget-btn:hover {
@@ -218,48 +340,48 @@ body.is-dragging .drag-handle {
 /* 2. Detect From Cover Theme */
 .theme-detect .widget-container,
 .widget-container.theme-detect {
-  background: linear-gradient(135deg, rgba(var(--dominant-primary, 192, 132, 252), 0.88) 0%, rgba(var(--dominant-secondary, 30, 20, 50), 0.94) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22), inset 0 1px 1px rgba(255, 255, 255, 0.28);
+  background: linear-gradient(135deg, rgba(var(--dominant-primary, 192, 132, 252), 0.88) 0%, rgba(var(--dominant-secondary, 30, 20, 50), 0.95) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 1px rgba(255, 255, 255, 0.26);
   color: #ffffff;
   --text-primary: #ffffff;
-  --text-secondary: rgba(255, 255, 255, 0.78);
+  --text-secondary: rgba(255, 255, 255, 0.8);
   --wave-color: var(--dominant-ui-primary, #ffffff);
   --wave-unplayed: rgba(255, 255, 255, 0.28);
-  --drag-handle-color: var(--dominant-handle-color, rgba(var(--dominant-secondary), 0.85));
-  --drag-handle-hover-color: var(--dominant-handle-hover, rgb(var(--dominant-secondary)));
+  --drag-handle-color: var(--dominant-handle-color, rgba(255, 255, 255, 0.42));
+  --drag-handle-hover-color: var(--dominant-handle-hover, #ffffff);
 }
 
 .theme-detect .widget-btn-play {
-  background: var(--dominant-ui-primary, #ffffff) !important;
-  color: rgb(var(--dominant-primary, 17, 17, 17)) !important;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  background: var(--dominant-play-bg, linear-gradient(rgba(0, 0, 0, 0.4), rgba(0, 0, 0, 0.4)), linear-gradient(135deg, rgb(var(--dominant-primary, 192, 132, 252)), rgb(var(--dominant-secondary, 30, 20, 50)))) !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.44);
 }
 
 .theme-detect .widget-btn:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.2);
   color: var(--dominant-ui-primary, #ffffff);
 }
 
 /* 3. Dark Theme */
 .theme-dark .widget-container,
 .widget-container.theme-dark {
-  background: rgba(42, 42, 58, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), inset 0 1px 1px rgba(255, 255, 255, 0.15);
+  background: rgba(24, 24, 36, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 1px rgba(255, 255, 255, 0.14);
   color: #ffffff;
   --text-primary: #ffffff;
-  --text-secondary: rgba(255, 255, 255, 0.65);
+  --text-secondary: rgba(255, 255, 255, 0.66);
   --wave-color: #c084fc;
   --wave-unplayed: rgba(255, 255, 255, 0.2);
-  --drag-handle-color: rgba(192, 132, 252, 0.5);
+  --drag-handle-color: rgba(192, 132, 252, 0.45);
   --drag-handle-hover-color: #c084fc;
 }
 
 .theme-dark .widget-btn-play {
   background: linear-gradient(135deg, #c084fc, #f472b6) !important;
   color: #ffffff !important;
-  box-shadow: 0 3px 12px rgba(192, 132, 252, 0.45);
+  box-shadow: 0 4px 14px rgba(192, 132, 252, 0.42);
 }
 
 .theme-dark .widget-btn:hover {
@@ -270,78 +392,78 @@ body.is-dragging .drag-handle {
 /* 4. Light Theme */
 .theme-light .widget-container,
 .widget-container.theme-light {
-  background: rgba(245, 243, 250, 0.96);
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), inset 0 1px 1px rgba(255, 255, 255, 0.6);
+  background: rgba(246, 244, 252, 0.95);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.05), inset 0 1px 1px rgba(255, 255, 255, 0.8);
   color: #181826;
   --text-primary: #181826;
-  --text-secondary: rgba(24, 24, 38, 0.65);
+  --text-secondary: rgba(24, 24, 38, 0.66);
   --wave-color: #7c3aed;
-  --wave-unplayed: rgba(0, 0, 0, 0.14);
-  --drag-handle-color: rgba(24, 24, 38, 0.35);
-  --drag-handle-hover-color: rgba(24, 24, 38, 0.85);
+  --wave-unplayed: rgba(15, 23, 42, 0.15);
+  --drag-handle-color: rgba(24, 24, 38, 0.28);
+  --drag-handle-hover-color: rgba(24, 24, 38, 0.82);
 }
 
 .theme-light .widget-btn-play {
   background: linear-gradient(135deg, #7c3aed, #a855f7) !important;
   color: #ffffff !important;
-  box-shadow: 0 3px 12px rgba(124, 58, 237, 0.35);
+  box-shadow: 0 4px 14px rgba(124, 58, 237, 0.34);
 }
 
 .theme-light .widget-btn:hover {
-  background: rgba(0, 0, 0, 0.06);
-  color: #000000;
+  background: rgba(15, 23, 42, 0.07);
+  color: #09090b;
 }
 
 /* 5. System Theme */
 @media (prefers-color-scheme: dark) {
   .theme-system .widget-container,
   .widget-container.theme-system {
-    background: rgba(42, 42, 58, 0.95);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), inset 0 1px 1px rgba(255, 255, 255, 0.15);
+    background: rgba(24, 24, 36, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 1px rgba(255, 255, 255, 0.14);
     color: #ffffff;
     --text-primary: #ffffff;
-    --text-secondary: rgba(255, 255, 255, 0.65);
+    --text-secondary: rgba(255, 255, 255, 0.66);
     --wave-color: #c084fc;
     --wave-unplayed: rgba(255, 255, 255, 0.2);
-    --drag-handle-color: rgba(192, 132, 252, 0.5);
+    --drag-handle-color: rgba(192, 132, 252, 0.45);
     --drag-handle-hover-color: #c084fc;
   }
   .theme-system .widget-btn-play {
     background: linear-gradient(135deg, #c084fc, #f472b6) !important;
     color: #ffffff !important;
-    box-shadow: 0 3px 12px rgba(192, 132, 252, 0.45);
+    box-shadow: 0 4px 14px rgba(192, 132, 252, 0.42);
   }
 }
 
 @media (prefers-color-scheme: light) {
   .theme-system .widget-container,
   .widget-container.theme-system {
-    background: rgba(245, 243, 250, 0.96);
-    border: 1px solid rgba(0, 0, 0, 0.08);
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), inset 0 1px 1px rgba(255, 255, 255, 0.6);
+    background: rgba(246, 244, 252, 0.95);
+    border: 1px solid rgba(15, 23, 42, 0.1);
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.05), inset 0 1px 1px rgba(255, 255, 255, 0.8);
     color: #181826;
     --text-primary: #181826;
-    --text-secondary: rgba(24, 24, 38, 0.65);
+    --text-secondary: rgba(24, 24, 38, 0.66);
     --wave-color: #7c3aed;
-    --wave-unplayed: rgba(0, 0, 0, 0.14);
-    --drag-handle-color: rgba(24, 24, 38, 0.35);
-    --drag-handle-hover-color: rgba(24, 24, 38, 0.85);
+    --wave-unplayed: rgba(15, 23, 42, 0.15);
+    --drag-handle-color: rgba(24, 24, 38, 0.28);
+    --drag-handle-hover-color: rgba(24, 24, 38, 0.82);
   }
   .theme-system .widget-btn-play {
     background: linear-gradient(135deg, #7c3aed, #a855f7) !important;
     color: #ffffff !important;
-    box-shadow: 0 3px 12px rgba(124, 58, 237, 0.35);
+    box-shadow: 0 4px 14px rgba(124, 58, 237, 0.34);
   }
   .theme-system .widget-btn:hover {
-    background: rgba(0, 0, 0, 0.06);
-    color: #000000;
+    background: rgba(15, 23, 42, 0.07);
+    color: #09090b;
   }
 }
 
 /* ========================================================
-   WAVY SEEK BAR (Interactive Wave)
+   WAVY SEEK BAR
    ======================================================== */
 .wavy-seek-container {
   position: relative;
@@ -352,55 +474,19 @@ body.is-dragging .drag-handle {
   align-items: center;
 }
 
-.wavy-svg {
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  display: block;
-}
-
-.wavy-track-unplayed {
-  stroke: var(--wave-unplayed, rgba(255, 255, 255, 0.22));
-  stroke-width: 2.5;
-  stroke-linecap: round;
-  fill: none;
-}
-
-.wavy-track-played {
-  stroke: var(--wave-color, #ffffff);
-  stroke-width: 2.5;
-  stroke-linecap: round;
-  fill: none;
-}
-
-.wavy-knob {
-  fill: var(--wave-color, #ffffff);
-  transition: r 0.15s ease;
-  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.4));
-}
-
-.wavy-seek-container:hover .wavy-knob {
-  r: 5.5;
-}
-
 /* ========================================================
-   KIND 1: PILL (Horizontal Capsule silhouette)
+   KIND 1: PILL (Dynamic Capsule)
    ======================================================== */
 .kind-pill .widget-container,
 .widget-container.kind-pill {
   border-radius: 9999px;
-  padding: 8px 16px 6px 14px;
-  /* Clip to exact pill shape — prevents Windows DWM from painting a circular region */
+  padding: 8px 15px 6px 12px;
   clip-path: inset(0 round 9999px);
   -webkit-clip-path: inset(0 round 9999px);
 }
 
-/* Force body/root to exact pill dimensions so the transparent window
-   does not receive any paint outside the pill shape */
 html.kind-pill,
-body.kind-pill {
-  overflow: hidden;
-}
+body.kind-pill,
 #widget-root.kind-pill {
   overflow: hidden;
   border-radius: 9999px;
@@ -419,7 +505,7 @@ body.kind-pill {
 .pill-top {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   flex: 1;
   min-height: 0;
 }
@@ -430,10 +516,18 @@ body.kind-pill {
   border-radius: 50%;
   overflow: hidden;
   background: rgba(0, 0, 0, 0.25);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  transition: box-shadow 0.3s ease, border-color 0.3s ease;
+}
+
+.pill-cover-wrap.is-playing {
+  border-color: rgba(192, 132, 252, 0.68);
+  box-shadow: 0 0 14px rgba(192, 132, 252, 0.42);
 }
 
 .pill-cover-img {
@@ -448,6 +542,8 @@ body.kind-pill {
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 100%;
+  height: 100%;
 }
 
 .pill-info {
@@ -460,18 +556,17 @@ body.kind-pill {
 
 .pill-title {
   font-size: 0.86rem;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 .pill-artist {
   font-size: 0.72rem;
   color: var(--text-secondary);
-  opacity: 0.7;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -480,33 +575,36 @@ body.kind-pill {
 .pill-controls {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
   position: relative;
   z-index: 2;
 }
 
 .pill-controls .widget-btn-play {
-  width: 32px;
-  height: 32px;
+  width: 31px;
+  height: 31px;
   border-radius: 50%;
 }
 
 .pill-seek-wrap {
   width: 100%;
-  height: 13px;
+  height: 12px;
   margin-top: 1px;
+  padding: 0 4px;
   position: relative;
   z-index: 1;
 }
 
 /* ========================================================
-   KIND 2: CARD (Vertical Album Card)
+   KIND 2: CARD (Editorial Album Card)
    ======================================================== */
 .kind-card .widget-container,
 .widget-container.kind-card {
-  border-radius: 20px;
-  padding: 14px 14px 12px 14px;
+  border-radius: 22px;
+  padding: 10px 14px 12px;
+  clip-path: inset(0 round 22px);
+  -webkit-clip-path: inset(0 round 22px);
 }
 
 .card-content {
@@ -520,10 +618,11 @@ body.kind-pill {
 .card-cover-wrap {
   width: 100%;
   height: 184px;
-  border-radius: 14px;
+  border-radius: 15px;
   overflow: hidden;
   background: rgba(0, 0, 0, 0.25);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.36);
   position: relative;
   display: flex;
   align-items: center;
@@ -538,6 +637,14 @@ body.kind-pill {
   display: block;
 }
 
+.card-cover-vignette {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.56) 0%, transparent 45%);
+  pointer-events: none;
+  z-index: 1;
+}
+
 .card-cover-placeholder {
   color: var(--text-secondary);
   display: flex;
@@ -548,11 +655,26 @@ body.kind-pill {
   background: linear-gradient(145deg, rgba(255, 255, 255, 0.06), rgba(0, 0, 0, 0.22));
 }
 
+.widget-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 10px;
+}
+
+.widget-eq-bar {
+  width: 2px;
+  height: 10px;
+  border-radius: 2px;
+  background: #ffffff;
+  transform-origin: bottom;
+}
+
 .card-meta {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 0 4px;
+  padding: 2px 3px 0;
   min-width: 0;
 }
 
@@ -567,21 +689,38 @@ body.kind-pill {
 }
 
 .card-artist {
-  font-size: 0.78rem;
+  font-size: 0.77rem;
   color: var(--text-secondary);
-  opacity: 0.75;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 500;
 }
 
+.card-seek-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .card-seek-wrap {
   width: 100%;
-  height: 16px;
+  height: 15px;
   padding: 0 2px;
   position: relative;
   z-index: 1;
+}
+
+.card-time-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 3px;
+  font-size: 0.64rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  opacity: 0.78;
 }
 
 .card-controls {
@@ -589,7 +728,7 @@ body.kind-pill {
   align-items: center;
   justify-content: center;
   gap: 14px;
-  padding: 2px 0;
+  padding: 0;
   position: relative;
   z-index: 2;
 }
@@ -601,14 +740,14 @@ body.kind-pill {
 }
 
 /* ========================================================
-   KIND 3: MINI-PLAYER (Compact horizontal player)
+   KIND 3: MINI-PLAYER (Compact Studio Card)
    ======================================================== */
 .kind-mini .widget-container,
 .widget-container.kind-mini {
-  border-radius: 18px;
-  padding: 12px 16px 10px 16px;
-  clip-path: inset(0 round 18px);
-  -webkit-clip-path: inset(0 round 18px);
+  border-radius: 20px;
+  padding: 12px 15px 10px 12px;
+  clip-path: inset(0 round 20px);
+  -webkit-clip-path: inset(0 round 20px);
 }
 
 .mini-content {
@@ -622,15 +761,18 @@ body.kind-pill {
 .mini-top {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .mini-cover-wrap {
-  width: 48px;
-  height: 48px;
-  border-radius: 10px;
+  position: relative;
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.25);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -644,6 +786,18 @@ body.kind-pill {
   display: block;
 }
 
+.mini-cover-eq {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  padding: 3px 4px;
+  border-radius: 999px;
+  background: rgba(12, 12, 22, 0.8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .mini-info {
   flex: 1;
   min-width: 0;
@@ -653,27 +807,28 @@ body.kind-pill {
 }
 
 .mini-title {
-  font-size: 0.88rem;
-  font-weight: 600;
+  font-size: 0.9rem;
+  font-weight: 700;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  letter-spacing: -0.015em;
 }
 
 .mini-artist {
-  font-size: 0.73rem;
+  font-size: 0.74rem;
   color: var(--text-secondary);
-  opacity: 0.7;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .mini-time {
-  font-size: 0.68rem;
+  font-size: 0.67rem;
+  font-weight: 600;
   color: var(--text-secondary);
-  opacity: 0.6;
+  opacity: 0.72;
   font-variant-numeric: tabular-nums;
   margin-top: 1px;
 }
@@ -682,7 +837,7 @@ body.kind-pill {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 7px;
   position: relative;
   z-index: 2;
 }
@@ -698,4 +853,18 @@ body.kind-pill {
   height: 14px;
   position: relative;
   z-index: 1;
+}
+
+/* ── Apple iOS Color Emoji Inline Sprite ──────────────────────────────────── */
+.apple-emoji {
+  display: inline-block;
+  width: 1.18em;
+  height: 1.18em;
+  vertical-align: -0.2em;
+  margin: 0 0.05em;
+  background-image: url('/assets/apple-emoji-64.png');
+  background-repeat: no-repeat;
+  user-select: text;
+  pointer-events: none;
+  flex-shrink: 0;
 }

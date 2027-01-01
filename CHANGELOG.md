@@ -1,5 +1,35 @@
 # Changelog
 
+## [5.0.0] - 2027-01-01
+### Added
+- **Discord Rich Presence**: Optional local IPC integration displaying track metadata, live playback progress timestamps, play/pause status badges, and optional iTunes cover art (privacy-first, opt-in).
+- **Collections & Year Recaps**: Offline local analytics recap generator featuring horizontal story slides, listening age, monthly mood/behavioral chapters, relationship-style Sound Statuses, shareable text summaries, and PNG/ZIP card exports.
+- **Evolving Streak Flames**: Duolingo-inspired daily streak tracker with a procedural Three.js evolving flame, rolling 7-day timeline, expandable streak calendar, streak freezes, and flame archive under Collections.
+- **Discover View & Taste Suggestions**: Dedicated **Discover** sidebar view with personalized search keyword suggestions derived from local listening habits, skeleton loading states, infinite scroll pagination, download speed metrics, and **Try Again** retry support for failed downloads.
+- **Interactive Walkthrough**: One-time guided visual walkthrough for new users highlighting core app features, replayable anytime from **Collections**.
+- **Artist Tag Bank**: Individual artist pill cards in the track metadata editor with an offline artist name and portrait bank for instant autocomplete across tracks.
+- **New Track Indicator**: Displays a temporary **New** badge for 24 hours on recently downloaded or imported songs.
+- **Console Shortcut**: Added `C` shortcut to toggle the Developer Console and enabled text selection inside console logs.
+
+### Changed
+- **React.js UI Migration**: Migrated the entire frontend—including the main player, desktop widgets, and startup splash screen—to React 19, Vite, Zustand, TanStack Query/Virtual, Radix UI, Lucide icons, and Framer Motion.
+- **Modernized Settings Workspace**: Redesigned Settings with searchable sidebar navigation (**General**, **Playback & Visuals**, **Desktop Widget**, **Privacy & Data**, **Updates & About**), grouped preference cards, and formatted Third-Party Licenses rendering.
+- **Redesigned Audio Effects Popover**: Replaced the vertical range wall with grouped horizontal Radix UI sliders for Spatial 8D, Reverb (`Plate` / `Room`), and center-zero bipolar EQ (`Bass` / `Treble`), plus inline toggles and double-click reset.
+- **Audio Visualizers**: Updated canvas visualizers with center-weighted harmonic bar placement across **Standard**, **Oscilloscope**, **Minimal**, and **Mirrored** modes, leaving the canvas clean when paused.
+- **Fullscreen & Synced Lyrics**: Polished fullscreen lyrics typography, spacing, and scroll tracking, and filtered out blank/`null` lyric results from upstream providers.
+- **Manage & Discovery Split**: Separated YouTube **Discover** into its own page and unified **Manage** tools for lyrics and cover art.
+- **Explore & Playlist Performance**: Virtualized the Explore song grid for smooth fast-wheel scrolling, refined playlist cards, and improved drag-to-reorder playlist arrangement.
+- **Theme Switch Reveal**: Circular View Transition animation expanding smoothly from the theme toggle button without post-transition flicker.
+- **Apple-Style Emojis**: Unified iOS-style emoji rendering across playlists, track titles, artists, and interface labels.
+- **Player Bar Alignment**: Fixed-width current playback timestamp so the seek bar stays stationary during playback, and matched the standard seek bar thickness to the paused wavy seek bar.
+
+### Removed
+- **Incognito Mode & Extra Visual Presets**: Removed the Incognito toggle, Spectrum visualizer, and extra alternate fullscreen shader backgrounds.
+
+### Fixed
+- **Desktop Widgets**: Fixed Pill and Mini widget sizing constraints so widgets align flush against screen edges and taskbars, improved light-theme readability, and calibrated dominant cover-art contrast for controls.
+- **Notifications**: Standardized notification cards and automatically dismissed lyric-picker notifications once a match is chosen.
+
 ## [4.0.0] - 2026-11-28
 ### Added
 - **Split 8D Audio**: Separates vocals and instruments with Demucs (when installed) for 8D panning, with normal 8D as a fallback.

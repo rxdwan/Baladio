@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#0b0d18">
+    <title>Baladio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&family=Noto+Sans+Arabic:wght@700;900&family=Noto+Sans+Bengali:wght@700;900&family=Noto+Sans+Devanagari:wght@600;700;900&family=Noto+Sans+JP:wght@700;900&family=Noto+Sans+KR:wght@700;900&family=Noto+Sans+Malayalam:wght@600;700;900&family=Noto+Sans+SC:wght@700;900&family=Noto+Sans+Tamil:wght@700;900&family=Noto+Sans+Thai:wght@700;900&display=swap" rel="stylesheet">
+    <link rel="shortcut icon" href="/assets/logo.png" type="image/png">
+    <link rel="stylesheet" href="/style.css">
+    <!-- Electron & Device integration: runs synchronously so CSS classes are set before first paint -->
+    <script>
+        (function() {
+            var html = document.documentElement;
+            var isElectron = typeof window !== 'undefined' && window.electronAPI && window.electronAPI.isElectron;
+            if (isElectron) {
+                html.classList.add('electron');
+                if (window.electronAPI.platform) html.classList.add('platform-' + window.electronAPI.platform);
+            }
+            var uaMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '');
+            var narrowViewport = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+            var coarsePointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+            var hasTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || coarsePointer;
+            var isMobile = (!isElectron && (uaMobile || narrowViewport)) || (isElectron && narrowViewport);
+            html.classList.add(isMobile ? 'is-mobile' : 'is-desktop');
+            if (hasTouch) html.classList.add('is-touch');
+        })();
+    </script>
+</head>
+<body>
+    <div id="root"></div>
+    <script src="/vendor/lame.min.js"></script>
+    <script type="module" src="/main.jsx"></script>
+</body>
+</html>
